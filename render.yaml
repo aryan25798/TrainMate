@@ -33,7 +33,7 @@ services:
     runtime: static
     rootDir: frontend/trainmate-ui
     buildCommand: >-
-      node -e "const fs=require('fs');if(process.env.BACKEND_HOST){const h=process.env.BACKEND_HOST.startsWith('http')?process.env.BACKEND_HOST:'https://'+process.env.BACKEND_HOST;fs.writeFileSync('src/environments/environment.ts','export const environment = {\n  production: true,\n  apiUrl: \''+h+'/api\'\n};\n');}" && npm ci && npm run build
+      node -e "const fs=require('fs');if(process.env.BACKEND_HOST){let h=process.env.BACKEND_HOST.replace(/^https?:\/\//,'').replace(/\/+$/,'');if(!h.includes('.'))h+='.onrender.com';fs.writeFileSync('src/environments/environment.ts','export const environment = {\n  production: true,\n  apiUrl: \'https://'+h+'/api\'\n};\n');}" && npm ci && npm run build
     staticPublishPath: dist/trainmate-ui
     envVars:
       - key: BACKEND_HOST
