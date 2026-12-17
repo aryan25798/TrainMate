@@ -1,0 +1,971 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowDown,
+  Check,
+  Copy,
+  Menu,
+  Moon,
+  PanelRight,
+  Plus,
+  RotateCcw,
+  Send,
+  Square,
+  Sun,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { CohortCard } from '../../components/CohortCard';
+import { CohortResultList } from '../../components/CohortResultList';
+import { ConfirmationCard } from '../../components/ConfirmationCard';
+import { InsightsPanel } from '../../components/InsightsPanel';
+import { MarkdownContent } from '../../components/MarkdownContent';
+import { ScoreBreakdownCard } from '../../components/ScoreBreakdownCard';
+import { StatusBadge } from '../../components/StatusBadge';
+import { ToolActivity } from '../../components/ToolActivity';
+import { TrainerCard } from '../../components/TrainerCard';
+import { TrainMateLogo } from '../../components/TrainMateLogo';
+import { confirmHitlRequest, fetchHistory, streamChatTurn } from '../../lib/api';
+import { useAuth } from '../../lib/authContext';
+import { useShell } from '../../lib/shellContext';
+import { useTheme } from '../../lib/themeContext';
+import type { CardData, ChatMessage, HITLRequest, ToolEvent } from '../../lib/types';
+
+function formatMessageTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function makeId(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+const INSIGHTS_STORAGE_KEY = 'tm_insights_collapsed';
+
+export default function ChatWorkspace() {
+  const { user } = useAuth();
+  const { openMobileSidebar, online } = useShell();
+  const { theme, toggleTheme } = useTheme();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const urlThread = searchParams.get('thread');
+  const urlNew = searchParams.get('new');
+
+  const [threadId, setThreadId] = useState<string>(() => urlThread || makeId());
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [lastFailedSend, setLastFailedSend] = useState<{ message: string; key: string } | null>(
+    null,
+  );
+  const [contextOpen, setContextOpen] = useState(false);
+  const [insightsCollapsed, setInsightsCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(INSIGHTS_STORAGE_KEY) === 'true';
+  });
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  const toggleInsightsCollapsed = () => {
+    setInsightsCollapsed((prev) => {
+      const next = !prev;
+      window.localStorage.setItem(INSIGHTS_STORAGE_KEY, String(next));
+      return next;
+    });
+  };
+
+  const handleCopyMessage = async (id: string, text: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMsgId(id);
+      window.setTimeout(() => {
+        setCopiedMsgId((curr) => (curr === id ? null : curr));
+      }, 1800);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  useEffect(() => {
+    if (!contextOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setContextOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [contextOpen]);
+
+  const activeBreakdownCard = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const cards = messages[i]?.cards ?? [];
+      for (let j = cards.length - 1; j >= 0; j -= 1) {
+        const card = cards[j];
+        if (card?.type === 'score_breakdown' && card.breakdown) {
+          return card;
+        }
+      }
+    }
+    return null;
+  }, [messages]);
+
+  const activeHitl = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const hitl = messages[i]?.pending_hitl;
+      if (hitl) return hitl;
+    }
+    return null;
+  }, [messages]);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const nearBottomRef = useRef(true);
+
+  // Sync URL thread selection or "New Chat" trigger from sidebar
+  useEffect(() => {
+    if (urlThread && urlThread !== threadId) {
+      abortRef.current?.abort();
+      setStreaming(false);
+      setThreadId(urlThread);
+      setStreamError(null);
+    }
+  }, [urlThread, threadId]);
+
+  useEffect(() => {
+    if (!urlNew) return;
+    abortRef.current?.abort();
+    setStreaming(false);
+    setThreadId(makeId());
+    setMessages([]);
+    setStreamError(null);
+    setLastFailedSend(null);
+    setSearchParams({}, { replace: true });
+    textareaRef.current?.focus();
+  }, [urlNew, setSearchParams]);
+
+  const historyQuery = useQuery({
+    queryKey: ['history', threadId],
+    queryFn: () => fetchHistory(threadId),
+    enabled: Boolean(user) && Boolean(threadId),
+  });
+
+  useEffect(() => {
+    if (!historyQuery.data) return;
+    const mapped: ChatMessage[] = historyQuery.data.messages.map((m) => {
+      const pendingHitl: HITLRequest | null = m.hitl_id
+        ? {
+            hitl_id: m.hitl_id,
+            thread_id: threadId,
+            action_name: m.hitl_action_name ?? 'Protected Action',
+            tool_name: '',
+            target_ids: m.hitl_target_ids ?? [],
+            consequence_summary: m.hitl_consequence_summary ?? '',
+            status: (m.hitl_status as HITLRequest['status']) ?? 'PENDING',
+            expires_at: m.hitl_expires_at ?? new Date().toISOString(),
+          }
+        : null;
+      return {
+        id: String(m.message_id),
+        role: m.role,
+        content: m.content,
+        tool_events: (m.tool_events ?? []) as unknown as ToolEvent[],
+        cards: (m.cards ?? []) as unknown as CardData[],
+        pending_hitl: pendingHitl,
+        created_at: m.created_at,
+      };
+    });
+    setMessages(mapped);
+  }, [historyQuery.data, threadId]);
+
+  // Auto-grow textarea height smoothly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [draft]);
+
+  // Smart auto-scroll: only scroll when user is near the bottom
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = distance < 120;
+    setShowScrollBottom(distance > 220);
+  }, []);
+
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages, streaming]);
+
+  const roleSuggestions = useMemo(() => {
+    if (user?.role === 'ADMIN') {
+      return [
+        'Show active cohorts',
+        'Find available trainers',
+        'Check pending allocations',
+        'View my notifications',
+      ];
+    }
+    if (user?.role === 'COACH') {
+      return [
+        'Show active cohorts',
+        'Find available trainers',
+        'Check pending allocations',
+        'View my notifications',
+      ];
+    }
+    return [
+      'Show my assigned cohorts',
+      'What is my current workload capacity?',
+      'View my notifications',
+    ];
+  }, [user?.role]);
+
+  const sendMessage = async (text: string, existingKey?: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || streaming) return;
+
+    const idempotencyKey = existingKey ?? makeId();
+    const userMsgId = `u-${makeId()}`;
+    const assistantMsgId = `a-${makeId()}`;
+
+    nearBottomRef.current = true;
+    setStreamError(null);
+    setLastFailedSend(null);
+    if (!existingKey) {
+      setDraft('');
+      setMessages((prev) => [
+        ...prev,
+        { id: userMsgId, role: 'user', content: trimmed },
+        { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
+      ]);
+    } else {
+      setMessages((prev) => [
+        ...prev,
+        { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
+      ]);
+    }
+
+    // Keep composer focused after sending
+    textareaRef.current?.focus();
+
+    setStreaming(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamChatTurn(
+        { threadId, message: trimmed, idempotencyKey, signal: controller.signal },
+        (eventName, data) => {
+          setMessages((prev) =>
+            prev.map((msg) => {
+              if (msg.id !== assistantMsgId) return msg;
+              if (eventName === 'token') {
+                return { ...msg, content: msg.content + String(data.delta ?? '') };
+              }
+              if (eventName === 'tool_started') {
+                const nextEvents: ToolEvent[] = [
+                  ...(msg.tool_events ?? []),
+                  { tool: String(data.tool ?? 'tool'), status: 'running' },
+                ];
+                return { ...msg, tool_events: nextEvents };
+              }
+              if (eventName === 'tool_finished') {
+                const toolName = String(data.tool ?? 'tool');
+                const updated = [...(msg.tool_events ?? [])];
+                const idx = updated.findIndex((e) => e.tool === toolName && e.status === 'running');
+                const entry: ToolEvent = {
+                  tool: toolName,
+                  ok: Boolean(data.ok),
+                  summary: data.summary ? String(data.summary) : undefined,
+                  error: data.error ? String(data.error) : undefined,
+                  status: data.ok ? 'done' : 'error',
+                };
+                if (idx >= 0) updated[idx] = entry;
+                else updated.push(entry);
+                return { ...msg, tool_events: updated };
+              }
+              if (eventName === 'confirmation_required') {
+                return { ...msg, pending_hitl: data as unknown as HITLRequest };
+              }
+              if (eventName === 'error') {
+                setStreamError(String(data.message ?? 'Error occurred'));
+                return msg;
+              }
+              if (eventName === 'done') {
+                return {
+                  ...msg,
+                  content: String(data.content ?? msg.content),
+                  tool_events: (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
+                  cards: (data.cards as CardData[] | undefined) ?? msg.cards,
+                  pending_hitl:
+                    (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
+                };
+              }
+              return msg;
+            }),
+          );
+        },
+      );
+      void queryClient.invalidateQueries({ queryKey: ['threads', user?.user_id] });
+      void queryClient.invalidateQueries({ queryKey: ['unread-count'] });
+    } catch (err) {
+      if (controller.signal.aborted) {
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId && !msg.content
+              ? { ...msg, content: 'Response stream stopped by user.' }
+              : msg,
+          ),
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Unable to reach server';
+        setStreamError(msg);
+        setLastFailedSend({ message: trimmed, key: idempotencyKey });
+      }
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      textareaRef.current?.focus();
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleConfirm = async (hitlId: string, tid: string, decision: 'APPROVE' | 'REJECT') => {
+    const res = await confirmHitlRequest({ hitl_id: hitlId, thread_id: tid, decision });
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.pending_hitl?.hitl_id === hitlId
+          ? {
+              ...m,
+              pending_hitl: {
+                ...m.pending_hitl,
+                status: res.status as HITLRequest['status'],
+              },
+            }
+          : m,
+      ),
+    );
+    await queryClient.invalidateQueries({ queryKey: ['history', threadId] });
+    await queryClient.invalidateQueries({ queryKey: ['unread-count'] });
+  };
+
+  const handleFormSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (streaming) {
+      handleStop();
+      return;
+    }
+    void sendMessage(draft);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!streaming) void sendMessage(draft);
+    }
+  };
+
+  const renderCard = (card: CardData, idx: number) => {
+    if (card.type === 'cohort' && card.cohort) {
+      return <CohortCard key={`c-${idx}`} cohort={card.cohort} />;
+    }
+    if (card.type === 'cohort_list' && Array.isArray(card.cohorts)) {
+      return (
+        <CohortResultList
+          key={`cl-${idx}`}
+          cohorts={card.cohorts}
+          onInspectAllocation={() => setContextOpen(true)}
+        />
+      );
+    }
+    if (card.type === 'trainer' && card.trainer) {
+      return <TrainerCard key={`t-${idx}`} trainer={card.trainer} />;
+    }
+    if (card.type === 'trainer_list' && Array.isArray(card.trainers)) {
+      return (
+        <div
+          key={`tl-${idx}`}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 300px), 1fr))',
+            gap: 'var(--space-2)',
+          }}
+        >
+          {card.trainers.map((t) => (
+            <TrainerCard key={t.trainer_id} trainer={t} />
+          ))}
+        </div>
+      );
+    }
+    if (card.type === 'score_breakdown' && card.breakdown) {
+      return (
+        <ScoreBreakdownCard
+          key={`sb-${idx}`}
+          cohortCode={card.cohort_code}
+          trainerName={card.trainer_name}
+          breakdown={card.breakdown}
+        />
+      );
+    }
+    if (card.type === 'notifications' && Array.isArray(card.notifications)) {
+      const notifs = card.notifications;
+      return (
+        <div
+          key={`nf-${idx}`}
+          className="card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}
+        >
+          {notifs.map((n) => (
+            <div
+              key={n.notification_id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 'var(--space-2)',
+                flexWrap: 'wrap',
+                paddingBottom: '6px',
+                borderBottom: '1px solid var(--border-subtle)',
+                fontSize: 'var(--text-xs)',
+              }}
+            >
+              <div>
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}
+                >
+                  <StatusBadge status={n.notification_type} />
+                  <span>{n.is_read ? 'Read' : 'Unread'}</span>
+                </div>
+                <div style={{ fontSize: 'var(--text-sm)' }}>{n.message}</div>
+              </div>
+              <span className="num" style={{ color: 'var(--ink-muted)' }}>
+                {new Date(n.created_date).toLocaleString()}
+              </span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const userInitial = (user?.name?.[0] ?? 'U').toUpperCase();
+
+  return (
+    <div className="chat-stage">
+      <div className="chat-workspace-grid">
+        {/* Center Floating Liquid Glass Chat Panel */}
+        <div className="chat-panel">
+          <div className="chat-panel-header">
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0 }}
+            >
+              <button
+                type="button"
+                className="btn btn-ghost mobile-menu-btn"
+                style={{ width: '44px', padding: 0, flexShrink: 0 }}
+                onClick={openMobileSidebar}
+                aria-label="Open navigation menu"
+              >
+                <Menu size={18} strokeWidth={1.75} />
+              </button>
+              <TrainMateLogo compact size={32} />
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+                >
+                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>
+                    TrainMate Assistant
+                  </span>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: 'var(--text-xs)',
+                      color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
+                      }}
+                    />
+                    <span>{online ? 'Online' : 'Offline'}</span>
+                  </span>
+                </div>
+                <div
+                  className="truncate"
+                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}
+                >
+                  Operations copilot for cohorts, trainers &amp; allocations
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 'var(--space-2)',
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                onClick={() => navigate(`/?new=${Date.now()}`)}
+              >
+                <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                <span>New Chat</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                onClick={() => {
+                  if (window.innerWidth >= 1200) {
+                    toggleInsightsCollapsed();
+                  } else {
+                    setContextOpen(true);
+                  }
+                }}
+                aria-label="Toggle insights panel"
+              >
+                <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>Insights</span>
+              </button>
+              {user ? (
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '4px 9px',
+                    borderRadius: '999px',
+                    background: 'var(--glass-secondary)',
+                    border: '1px solid var(--glass-border)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  {user.role}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark'}
+                className="theme-pill-switch"
+                onClick={toggleTheme}
+                title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              >
+                {theme === 'light' ? (
+                  <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Conversation Area */}
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            className="chat-scroll"
+            aria-live="polite"
+            aria-busy={streaming}
+          >
+            <div className="chat-inner">
+              {historyQuery.isLoading ? (
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                  Loading conversation...
+                </div>
+              ) : null}
+
+              {/* Centered Welcome Screen */}
+              {messages.length === 0 && !historyQuery.isLoading ? (
+                <section
+                  style={{
+                    minHeight: 'clamp(280px, 52vh, 520px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    gap: 'var(--space-4)',
+                    maxWidth: '580px',
+                    margin: '0 auto',
+                    padding: 'var(--space-6) var(--space-2)',
+                  }}
+                >
+                  <TrainMateLogo compact size={48} />
+                  <div>
+                    <h1
+                      style={{
+                        margin: '0 0 8px',
+                        fontSize: 'var(--text-xl)',
+                        fontWeight: 700,
+                        letterSpacing: '-0.02em',
+                      }}
+                    >
+                      Hello! Welcome to TrainMate.
+                    </h1>
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: 'var(--text-sm)',
+                        color: 'var(--ink-secondary)',
+                      }}
+                    >
+                      Your operations assistant is ready. What would you like to manage today?
+                    </p>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'center',
+                      gap: 'var(--space-2)',
+                      marginTop: 'var(--space-1)',
+                    }}
+                  >
+                    {roleSuggestions.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        className="btn"
+                        style={{
+                          minHeight: '44px',
+                          fontSize: 'var(--text-xs)',
+                          borderRadius: 'var(--radius-lg)',
+                          background: 'var(--glass-bg-elevated)',
+                          borderColor: 'var(--glass-border)',
+                        }}
+                        onClick={() => void sendMessage(prompt)}
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Conversation Turns */}
+              {messages.map((msg, idx) => {
+                const isLast = idx === messages.length - 1;
+                const showTyping = streaming && isLast && msg.role === 'assistant' && !msg.content;
+                const ts = formatMessageTime(msg.created_at);
+
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className="msg-row-user">
+                      <div className="msg-bubble-user">
+                        <div>{msg.content}</div>
+                        {ts ? (
+                          <div
+                            className="num"
+                            style={{
+                              fontSize: '11px',
+                              color: 'var(--ink-muted)',
+                              textAlign: 'right',
+                              marginTop: '4px',
+                            }}
+                          >
+                            {ts}
+                          </div>
+                        ) : null}
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '28px',
+                          height: '28px',
+                          borderRadius: '50%',
+                          background: 'var(--brand)',
+                          color: 'var(--ink-on-brand)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          flexShrink: 0,
+                        }}
+                      >
+                        {userInitial}
+                      </span>
+                    </div>
+                  );
+                }
+
+                if (msg.role === 'system') {
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        fontSize: 'var(--text-xs)',
+                        color: 'var(--ink-secondary)',
+                        padding: '6px 12px',
+                        background: 'var(--bg-subtle)',
+                        borderRadius: 'var(--radius-md)',
+                        alignSelf: 'flex-start',
+                      }}
+                    >
+                      {msg.content}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={msg.id} className="msg-row-assistant">
+                    <TrainMateLogo compact size={28} />
+                    <div className="msg-bubble-assistant">
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 'var(--space-3)',
+                        }}
+                      >
+                        <div
+                          style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-2)' }}
+                        >
+                          <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>
+                            TrainMate Assistant
+                          </span>
+                          {ts ? (
+                            <span
+                              className="num"
+                              style={{ fontSize: '11px', color: 'var(--ink-muted)' }}
+                            >
+                              {ts}
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {msg.content && !showTyping ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{
+                              minHeight: '28px',
+                              padding: '0 8px',
+                              fontSize: '11px',
+                              color: 'var(--ink-muted)',
+                            }}
+                            onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                            aria-label="Copy assistant response"
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <Check size={12} strokeWidth={2} aria-hidden="true" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {msg.tool_events && msg.tool_events.length > 0 ? (
+                        <ToolActivity events={msg.tool_events} />
+                      ) : null}
+
+                      {showTyping ? (
+                        <div className="typing-dots" aria-label="Assistant is thinking">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                      ) : (
+                        <MarkdownContent content={msg.content} />
+                      )}
+
+                      {msg.cards && msg.cards.length > 0 ? (
+                        <div
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 'var(--space-2)',
+                          }}
+                        >
+                          {msg.cards.map((c, cIdx) => renderCard(c, cIdx))}
+                        </div>
+                      ) : null}
+
+                      {msg.pending_hitl ? (
+                        <div style={{ width: '100%', maxWidth: '580px' }}>
+                          <ConfirmationCard hitl={msg.pending_hitl} onDecide={handleConfirm} />
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Scroll to Bottom Button */}
+          {showScrollBottom ? (
+            <button
+              type="button"
+              className="scroll-bottom-btn"
+              onClick={scrollToBottom}
+              aria-label="Scroll to latest message"
+            >
+              <ArrowDown size={14} strokeWidth={2} aria-hidden="true" />
+              <span>Latest</span>
+            </button>
+          ) : null}
+
+          {/* Stream Error Banner with Retry */}
+          {streamError ? (
+            <div style={{ padding: '0 var(--space-3) var(--space-2)' }}>
+              <div
+                role="alert"
+                style={{
+                  maxWidth: '820px',
+                  margin: '0 auto',
+                  padding: 'var(--space-2) var(--space-3)',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--status-danger-bg)',
+                  color: 'var(--status-danger-fg)',
+                  border: '1px solid var(--status-danger-border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 'var(--space-2)',
+                  fontSize: 'var(--text-xs)',
+                }}
+              >
+                <span>{streamError}</span>
+                {lastFailedSend ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: '36px', padding: '0 10px' }}
+                    onClick={() => void sendMessage(lastFailedSend.message, lastFailedSend.key)}
+                  >
+                    <RotateCcw size={14} strokeWidth={1.75} />
+                    <span>Retry</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Bottom Message Composer */}
+          <form onSubmit={handleFormSubmit} className="composer-bar">
+            <div className="composer-inner">
+              <label htmlFor="chat-input" className="sr-only">
+                Message
+              </label>
+              <textarea
+                ref={textareaRef}
+                id="chat-input"
+                rows={1}
+                className="composer-textarea"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask about cohorts, trainers, allocations..."
+                maxLength={4000}
+              />
+              {streaming ? (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={handleStop}
+                  aria-label="Stop generating"
+                  style={{ minWidth: '44px', padding: '0 14px', flexShrink: 0 }}
+                >
+                  <Square size={14} strokeWidth={2} aria-hidden="true" />
+                  <span>Stop</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!draft.trim()}
+                  aria-label="Send message"
+                  style={{ minWidth: '44px', padding: '0 14px', flexShrink: 0, fontWeight: 600 }}
+                >
+                  <Send size={15} strokeWidth={2} aria-hidden="true" />
+                  <span>Send</span>
+                </button>
+              )}
+            </div>
+            {messages.length > 0 ? (
+              <div className="composer-chips">
+                {roleSuggestions.slice(0, 3).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="composer-chip"
+                    onClick={() => void sendMessage(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </form>
+        </div>
+
+        <InsightsPanel
+          collapsed={insightsCollapsed}
+          sheetOpen={contextOpen}
+          onToggleCollapse={toggleInsightsCollapsed}
+          onCloseSheet={() => setContextOpen(false)}
+          activeBreakdownCard={activeBreakdownCard}
+          activeHitl={activeHitl}
+          onConfirmHitl={handleConfirm}
+          onQuickPrompt={(p) => void sendMessage(p)}
+        />
+      </div>
+    </div>
+  );
+}

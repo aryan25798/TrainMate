@@ -1,0 +1,84 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: trainmate
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trainmate_local_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../../backend/trainmate-backend/src/main/resources/db/migration/postgresql/V1__initial_schema.sql:/docker-entrypoint-initdb.d/01_v1.sql:ro
+      - ../../backend/trainmate-backend/src/main/resources/db/migration/postgresql/V2__seed_initial_data.sql:/docker-entrypoint-initdb.d/02_v2.sql:ro
+      - ../../backend/trainmate-backend/src/main/resources/db/migration/postgresql/V3__add_vertical_and_indexes.sql:/docker-entrypoint-initdb.d/03_v3.sql:ro
+      - ../../backend/trainmate-backend/src/main/resources/db/migration/postgresql/V4__add_optimistic_locking_and_persisted_scores.sql:/docker-entrypoint-initdb.d/04_v4.sql:ro
+      - ../backend/migrations/001_chatbot_schema.sql:/docker-entrypoint-initdb.d/05_chatbot_001.sql:ro
+      - ../backend/migrations/002_langgraph_checkpoints.sql:/docker-entrypoint-initdb.d/06_chatbot_002.sql:ro
+      - ../backend/migrations/003_roles_and_rls.sql:/docker-entrypoint-initdb.d/07_chatbot_003.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trainmate"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate-passwords:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trainmate_local_dev}@postgres:5432/trainmate
+    command: ["python", "migrations/migrate_plaintext_passwords.py"]
+    restart: "no"
+
+  mcp:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.mcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-passwords:
+        condition: service_completed_successfully
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trainmate_local_dev}@postgres:5432/trainmate?sslmode=disable
+      DATABASE_DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trainmate_local_dev}@postgres:5432/trainmate?sslmode=disable
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8090
+
+  api:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/Dockerfile.api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate-passwords:
+        condition: service_completed_successfully
+      mcp:
+        condition: service_started
+    env_file:
+      - ../.env
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trainmate_local_dev}@postgres:5432/trainmate?sslmode=disable
+      DATABASE_DIRECT_URL: postgresql://postgres:${POSTGRES_PASSWORD:-trainmate_local_dev}@postgres:5432/trainmate?sslmode=disable
+      MCP_SERVER_URL: http://mcp:8090/mcp
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: ../deploy/Dockerfile.frontend
+    depends_on:
+      - api
+    ports:
+      - "4173:8080"
+
+volumes:
+  pg_data:

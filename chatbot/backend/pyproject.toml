@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=75.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trainmate-chatbot-backend"
+version = "1.0.0"
+description = "TrainMate Operations Chatbot Backend, LangGraph Agents & MCP Server"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.6,<0.120.0",
+    "uvicorn[standard]>=0.34.0,<0.36.0",
+    "pydantic>=2.10.4,<3.0.0",
+    "pydantic-settings>=2.7.0,<3.0.0",
+    "psycopg[binary,pool]>=3.2.4,<4.0.0",
+    "langgraph>=0.3.0,<1.2.0",
+    "langgraph-checkpoint-postgres>=2.0.14,<4.0.0",
+    "mcp>=1.3.0,<2.0.0",
+    "openai>=1.60.0,<3.0.0",
+    "google-genai>=1.2.0,<2.0.0",
+    "bcrypt>=4.2.1,<5.0.0",
+    "PyJWT[crypto]>=2.10.1,<3.0.0",
+    "httpx>=0.28.1,<1.0.0",
+    "opentelemetry-api>=1.30.0,<2.0.0",
+    "opentelemetry-sdk>=1.30.0,<2.0.0",
+    "opentelemetry-instrumentation-fastapi>=0.51b0,<1.0.0",
+    "prometheus-client>=0.21.1,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.9.4",
+    "mypy>=1.14.1",
+    "pytest>=8.3.4",
+    "pytest-asyncio>=0.25.3",
+    "pytest-cov>=6.0.0",
+    "asgi-lifespan>=2.1.0",
+    "pip-audit>=2.8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S311", "B017"]
+"migrations/**/*.py" = ["S105", "S106"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "langgraph.*",
+    "langgraph.checkpoint.*",
+    "mcp.*",
+    "google.*",
+    "opentelemetry.*",
+    "prometheus_client.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "unit: fast pure unit tests",
+    "parity: TrainMate AllocationScorer parity tests",
+    "integration: real PostgreSQL integration tests",
+    "concurrency: concurrency and locking tests",
+    "security: security and RBAC tests",
+    "llm_eval: multi-turn agent evaluation scenarios",
+    "load: resilience and load tests",
+]

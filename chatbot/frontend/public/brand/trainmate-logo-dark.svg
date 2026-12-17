@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 40" fill="none">
+  <rect width="40" height="40" rx="10" fill="#0D1318" />
+  <rect x="0.5" y="0.5" width="39" height="39" rx="9.5" stroke="rgba(255,255,255,0.12)" />
+  <path d="M9 10H15.5L21.5 16H15L9 10Z" fill="#14B8A6" />
+  <path d="M9 30H15.5L21.5 24H15L9 30Z" fill="#14B8A6" />
+  <path d="M17.5 10H22.5L32 19.5V20.5L22.5 30H17.5L27 20L17.5 10Z" fill="#10B981" />
+  <path d="M26.5 16.5L32 20L26.5 23.5L24.5 20L26.5 16.5Z" fill="#22D3EE" />
+  <circle cx="13.5" cy="20" r="1.7" fill="#14B8A6" />
+  <circle cx="18.2" cy="20" r="1.7" fill="#10B981" />
+  <circle cx="22.4" cy="20" r="1.4" fill="#22D3EE" />
+  <text x="52" y="25" fill="#F4F4F5" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" letter-spacing="-0.4">TrainMate</text>
+</svg>

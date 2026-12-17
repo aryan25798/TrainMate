@@ -1,0 +1,128 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCheck } from 'lucide-react';
+import { useState } from 'react';
+import { StatusBadge } from '../../components/StatusBadge';
+import { fetchNotifications, markNotificationsRead } from '../../lib/api';
+
+export default function NotificationsPage() {
+  const queryClient = useQueryClient();
+  const [unreadOnly, setUnreadOnly] = useState(false);
+
+  const notifQuery = useQuery({
+    queryKey: ['notifications', unreadOnly],
+    queryFn: () => fetchNotifications(unreadOnly),
+  });
+
+  const markMutation = useMutation({
+    mutationFn: (ids?: number[]) => markNotificationsRead(ids),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      void queryClient.invalidateQueries({ queryKey: ['unread-count'] });
+    },
+  });
+
+  const items = notifQuery.data?.notifications ?? [];
+
+  return (
+    <div className="page-scroll">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 'var(--space-3)',
+          flexWrap: 'wrap',
+          marginBottom: 'var(--space-4)',
+        }}
+      >
+        <h1 style={{ margin: 0, fontSize: 'var(--text-xl)' }}>Notifications</h1>
+        <div style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((v) => !v)}
+          >
+            {unreadOnly ? 'Show all' : 'Unread only'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={markMutation.isPending || items.every((i) => i.is_read)}
+            onClick={() => markMutation.mutate(undefined)}
+          >
+            <CheckCheck size={16} strokeWidth={1.75} />
+            <span>Mark all read</span>
+          </button>
+        </div>
+      </div>
+
+      {notifQuery.isLoading ? (
+        <div className="card">Loading notifications...</div>
+      ) : items.length === 0 ? (
+        <div className="card" style={{ color: 'var(--ink-secondary)', fontSize: 'var(--text-sm)' }}>
+          {unreadOnly ? 'No unread notifications.' : 'Your notification mailbox is empty.'}
+        </div>
+      ) : (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--space-3)',
+            maxWidth: '780px',
+          }}
+        >
+          {items.map((n) => (
+            <article
+              key={n.notification_id}
+              className="card"
+              style={{
+                borderLeft: n.is_read ? '1px solid var(--border-subtle)' : '4px solid var(--brand)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: 'var(--space-2)',
+                  flexWrap: 'wrap',
+                  marginBottom: '6px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                  <StatusBadge status={n.notification_type} />
+                  {n.cohort_code ? (
+                    <span className="mono" style={{ fontSize: 'var(--text-xs)' }}>
+                      {n.cohort_code}
+                    </span>
+                  ) : null}
+                </div>
+                <span
+                  className="num"
+                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}
+                >
+                  {new Date(n.created_date).toLocaleString()}
+                </span>
+              </div>
+              <p style={{ margin: '0 0 var(--space-2)', fontSize: 'var(--text-sm)' }}>
+                {n.message}
+              </p>
+              {!n.is_read ? (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ minHeight: '36px', fontSize: 'var(--text-xs)' }}
+                  onClick={() => markMutation.mutate([n.notification_id])}
+                >
+                  Mark read
+                </button>
+              ) : (
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>Read</span>
+              )}
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

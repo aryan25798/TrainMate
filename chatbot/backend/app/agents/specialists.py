@@ -1,0 +1,190 @@
+"""Specialist agent runners executing MCP tools through the deterministic Guardrail."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from app.agents.guardrail_node import EventCallback, guarded_tool_call
+from app.agents.prompts import load_prompt
+from app.agents.state import AgentState
+from app.auth.models import CallerContext
+from app.llm.base import LLMMessage, LLMProviderError, LLMToolDefinition
+from app.llm.router import LLMRouter, TokenBudgetExceededError
+from app.mcp_server.client import MCPToolClient
+from app.mcp_server.registry import TOOL_REGISTRY
+from app.mcp_server.schemas import ToolErrorCode
+
+AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
+    "cohort_allocation": (
+        "search_cohorts",
+        "get_cohort",
+        "create_cohort",
+        "update_cohort",
+        "change_cohort_status",
+        "delete_cohort",
+        "run_allocation",
+        "explain_allocation",
+        "reallocate_cohort",
+        "override_trainer",
+    ),
+    "trainer_capacity": (
+        "search_trainers",
+        "get_trainer_capacity",
+        "check_trainer_eligibility",
+        "set_trainer_availability",
+    ),
+    "email_intake": (
+        "list_unprocessed_emails",
+        "check_duplicate_cohort",
+        "send_simulated_email",
+    ),
+    "mailbox_reporting": (
+        "get_unread_count",
+        "list_notifications",
+        "mark_notifications_read",
+        "get_dashboard_summary",
+        "get_allocation_summary",
+    ),
+}
+
+
+def _tool_defs_for_agent(agent_name: str) -> list[LLMToolDefinition]:
+    defs: list[LLMToolDefinition] = []
+    for name in AGENT_TOOL_GROUPS[agent_name]:
+        spec = TOOL_REGISTRY[name]
+        schema = spec.input_model.model_json_schema()
+        defs.append(
+            LLMToolDefinition(
+                name=spec.name,
+                description=spec.description,
+                parameters_schema=schema,
+            )
+        )
+    return defs
+
+
+async def run_specialist(
+    agent_name: str,
+    state: AgentState,
+    *,
+    llm_router: LLMRouter,
+    mcp_client: MCPToolClient,
+    event_cb: EventCallback | None = None,
+) -> dict[str, Any]:
+    """Run one specialist's bounded LLM tool-calling loop."""
+    caller = CallerContext.model_validate(state["caller"])
+    thread_id = str(state["thread_id"])
+    request_id = state.get("request_id")
+    idempotency_key = state.get("idempotency_key")
+    tool_depth = int(state.get("tool_depth", 0))
+    max_tool_depth = int(state.get("max_tool_depth", 6))
+
+    system_prompt = (
+        f"{load_prompt(agent_name)}\n\n"
+        f"Verified Caller Context: role={caller.role.value}, user_id={caller.user_id}, "
+        f"trainer_id={caller.trainer_id}."
+    )
+    user_task = state.get("routing_reason") or ""
+    latest_user = ""
+    for m in reversed(state.get("messages", [])):
+        if m.get("role") == "user":
+            latest_user = str(m.get("content", ""))
+            break
+
+    llm_messages: list[LLMMessage] = [
+        LLMMessage(role="system", content=system_prompt),
+        LLMMessage(
+            role="user",
+            content=f"Supervisor assignment: {user_task}\nUser request: {latest_user}",
+        ),
+    ]
+
+    tool_defs = _tool_defs_for_agent(agent_name)
+    collected_outputs = list(state.get("specialist_outputs", []))
+    collected_events = list(state.get("tool_events", []))
+    collected_cards = list(state.get("cards", []))
+    pending_hitl = state.get("pending_hitl")
+
+    for _step in range(3):
+        if tool_depth >= max_tool_depth:
+            collected_outputs.append(
+                {"agent": agent_name, "error": "Maximum tool call depth reached for this request."}
+            )
+            break
+
+        try:
+            resp = await llm_router.generate(
+                user_id=caller.user_id,
+                messages=llm_messages,
+                tools=tool_defs,
+                temperature=0.0,
+            )
+        except (TokenBudgetExceededError, LLMProviderError) as exc:
+            collected_outputs.append({"agent": agent_name, "error": str(exc)})
+            return {
+                "specialist_outputs": collected_outputs,
+                "tool_events": collected_events,
+                "cards": collected_cards,
+                "pending_hitl": pending_hitl,
+                "tool_depth": tool_depth,
+                "error_message": str(exc),
+            }
+
+        if not resp.tool_calls:
+            collected_outputs.append({"agent": agent_name, "summary": resp.content})
+            break
+
+        llm_messages.append(LLMMessage(role="assistant", content=resp.content, tool_calls=resp.tool_calls))
+
+        stop_for_hitl = False
+        for tc in resp.tool_calls:
+            if tool_depth >= max_tool_depth:
+                break
+            tool_depth += 1
+            result = await guarded_tool_call(
+                mcp_client=mcp_client,
+                caller=caller,
+                tool_name=tc.name,
+                arguments=tc.arguments,
+                thread_id=thread_id,
+                idempotency_key=idempotency_key,
+                request_id=request_id,
+                event_cb=event_cb,
+            )
+            result_payload = result.model_dump(mode="json")
+            collected_events.append(
+                {
+                    "agent": agent_name,
+                    "tool": tc.name,
+                    "ok": result.ok,
+                    "error": result.error.message if result.error else None,
+                }
+            )
+            if result.cards:
+                collected_cards.extend(result.cards)
+
+            collected_outputs.append({"agent": agent_name, "tool": tc.name, "result": result_payload})
+            llm_messages.append(
+                LLMMessage(
+                    role="tool",
+                    name=tc.name,
+                    tool_call_id=tc.id,
+                    content=json.dumps(result_payload, default=str),
+                )
+            )
+            if result.error and result.error.code == ToolErrorCode.CONFIRMATION_REQUIRED and result.data:
+                pending_hitl = result.data.get("hitl_request")
+                stop_for_hitl = True
+                break
+
+        if stop_for_hitl:
+            break
+
+    return {
+        "specialist_outputs": collected_outputs,
+        "tool_events": collected_events,
+        "cards": collected_cards,
+        "pending_hitl": pending_hitl,
+        "tool_depth": tool_depth,
+    }
