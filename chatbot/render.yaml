@@ -2,6 +2,7 @@ services:
   - type: web
     name: trainmate-operations-chatbot
     runtime: docker
+    rootDir: chatbot
     dockerfilePath: ./Dockerfile
     dockerContext: .
     plan: free
