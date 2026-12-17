@@ -262,7 +262,20 @@ spring.datasource.password=YOUR_MYSQL_PASSWORD
 
 ---
 
-## 8. Architectural Highlights
+## 8. Cloud Database Setup (Supabase PostgreSQL + Render)
+
+TrainMate supports **both** local offline MySQL (`db/migration/mysql`) and online cloud Supabase PostgreSQL (`db/migration/postgresql`) automatically via Flyway's `{vendor}` resolution.
+
+1. Create a new project on **[supabase.com](https://supabase.com)** and copy the **Session Pooler** connection details (IPv4-compatible for Render Free Tier).
+2. In **[dashboard.render.com](https://dashboard.render.com)** $\rightarrow$ your service $\rightarrow$ **Environment**, set:
+   - `SPRING_DATASOURCE_URL`: `jdbc:postgresql://aws-0-<region>.pooler.supabase.com:5432/postgres?sslmode=require&reWriteBatchedInserts=true`
+   - `SPRING_DATASOURCE_USERNAME`: `postgres.<your-project-ref>`
+   - `SPRING_DATASOURCE_PASSWORD`: `<your-supabase-db-password>`
+3. Save & redeploy. Flyway will automatically create all 4 tables, indexes, and seed the demo data into Supabase on startup.
+
+---
+
+## 9. Architectural Highlights
 
 1. **Deterministic 100-Point Allocation Matrix:** Algorithm evaluates skill overlap, date window coverage, workload headroom, years of experience, and past cohort delivery track record without external dependencies.
 2. **In-Flight Deduplication & Memory Cache:** Angular `HttpCacheService` uses `shareReplay` to prevent duplicate database reads during rapid page navigation.
