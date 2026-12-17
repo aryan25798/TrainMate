@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { fetchCoachInbox, fetchCohorts, fetchNotifications, fetchTrainers } from '../lib/api';
+import { fetchInsightsSummary, fetchNotifications } from '../lib/api';
 import { useAuth } from '../lib/authContext';
 import type { CardData, HITLRequest } from '../lib/types';
 import { ConfirmationCard } from './ConfirmationCard';
@@ -47,54 +47,30 @@ export function InsightsPanel({
   const isCoach = user?.role === 'COACH';
   const isTrainer = user?.role === 'TRAINER';
 
-  const cohortsQuery = useQuery({
-    queryKey: ['insights-cohorts', user?.user_id, user?.role],
-    queryFn: () => fetchCohorts(),
+  const summaryQuery = useQuery({
+    queryKey: ['insights-summary', user?.user_id, user?.role],
+    queryFn: ({ signal }) => fetchInsightsSummary(signal),
     enabled: Boolean(user),
-    staleTime: 30_000,
-  });
-
-  const trainersQuery = useQuery({
-    queryKey: ['insights-trainers', user?.user_id, user?.role],
-    queryFn: () => fetchTrainers(),
-    enabled: Boolean(user) && (isAdmin || isTrainer),
-    staleTime: 30_000,
-  });
-
-  const coachInboxQuery = useQuery({
-    queryKey: ['insights-coach-inbox', user?.user_id, user?.role],
-    queryFn: () => fetchCoachInbox(),
-    enabled: Boolean(user) && isCoach,
     staleTime: 30_000,
   });
 
   const notificationsQuery = useQuery({
     queryKey: ['insights-notifications', user?.user_id, user?.role],
-    queryFn: () => fetchNotifications(false),
+    queryFn: ({ signal }) => fetchNotifications(false, { limit: 4, signal }),
     enabled: Boolean(user),
     staleTime: 30_000,
   });
 
-  const cohorts = cohortsQuery.data?.cohorts ?? [];
-  const totalCohorts = cohortsQuery.data?.count ?? cohorts.length;
-  const pendingAllocations = cohorts.filter(
-    (c) => !c.assigned_trainer_id || c.status === 'UNASSIGNED',
-  ).length;
-
-  const trainers = trainersQuery.data?.trainers ?? [];
-  const totalTrainers = trainersQuery.data?.count ?? trainers.length;
-  const availableTrainers = trainers.filter((t) => t.current_workload < t.max_workload).length;
-  const ownTrainer = isTrainer
-    ? (trainers.find((t) => t.user_id === user?.user_id || t.trainer_id === user?.trainer_id) ??
-      trainers[0] ??
-      null)
-    : null;
-
-  const coachEmails = coachInboxQuery.data?.emails ?? [];
-  const unprocessedEmails = coachEmails.filter((e) => !e.processed_at).length;
+  const summary = summaryQuery.data;
+  const totalCohorts = summary?.total_cohorts ?? 0;
+  const pendingAllocations = summary?.pending_allocations ?? 0;
+  const availableTrainers = summary?.active_trainers ?? 0;
+  const totalTrainers = summary?.total_trainers ?? 0;
+  const pendingEmails = summary?.pending_emails ?? 0;
+  const totalEmails = summary?.total_emails ?? 0;
+  const ownTrainer = summary?.trainer_profile ?? null;
 
   const recentNotifications = (notificationsQuery.data?.notifications ?? []).slice(0, 4);
-
   const cohortsTitle = isAdmin ? 'Total Cohorts' : isCoach ? 'My Cohorts' : 'Assigned Cohorts';
 
   return (
@@ -107,7 +83,6 @@ export function InsightsPanel({
         className={`context-panel ${collapsed ? 'collapsed' : ''} ${sheetOpen ? 'sheet-open' : ''}`}
         aria-label="Quick insights and operations context"
       >
-        {/* Header */}
         <div
           style={{
             display: 'flex',
@@ -148,9 +123,8 @@ export function InsightsPanel({
           </button>
         </div>
 
-        {/* Role-Relevant Live Operational Metrics */}
+        {/* Role-Relevant Aggregated Live Metrics */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-          {/* Cohorts Card (All roles, scoped by backend) */}
           <Link
             to="/cohorts"
             className="liquid-glass-subtle"
@@ -182,13 +156,13 @@ export function InsightsPanel({
                 />
                 <span>{cohortsTitle}</span>
               </div>
-              {cohortsQuery.isLoading ? (
+              {summaryQuery.isLoading ? (
                 <div
                   style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                 >
                   Loading...
                 </div>
-              ) : cohortsQuery.isError ? (
+              ) : summaryQuery.isError ? (
                 <div
                   style={{
                     fontSize: 'var(--text-xs)',
@@ -226,7 +200,6 @@ export function InsightsPanel({
             />
           </Link>
 
-          {/* ADMIN only: Active Trainers */}
           {isAdmin ? (
             <Link
               to="/trainers"
@@ -259,13 +232,13 @@ export function InsightsPanel({
                   />
                   <span>Active Trainers</span>
                 </div>
-                {trainersQuery.isLoading ? (
+                {summaryQuery.isLoading ? (
                   <div
                     style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                   >
                     Loading...
                   </div>
-                ) : trainersQuery.isError ? (
+                ) : summaryQuery.isError ? (
                   <div
                     style={{
                       fontSize: 'var(--text-xs)',
@@ -314,7 +287,6 @@ export function InsightsPanel({
             </Link>
           ) : null}
 
-          {/* ADMIN & COACH: Pending Allocations */}
           {isAdmin || isCoach ? (
             <button
               type="button"
@@ -353,13 +325,13 @@ export function InsightsPanel({
                   />
                   <span>Pending Allocations</span>
                 </div>
-                {cohortsQuery.isLoading ? (
+                {summaryQuery.isLoading ? (
                   <div
                     style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                   >
                     Loading...
                   </div>
-                ) : cohortsQuery.isError ? (
+                ) : summaryQuery.isError ? (
                   <div
                     style={{
                       fontSize: 'var(--text-xs)',
@@ -398,7 +370,6 @@ export function InsightsPanel({
             </button>
           ) : null}
 
-          {/* COACH only: Coach Intake Inbox */}
           {isCoach ? (
             <Link
               to="/inbox"
@@ -431,13 +402,13 @@ export function InsightsPanel({
                   />
                   <span>Coach Inbox</span>
                 </div>
-                {coachInboxQuery.isLoading ? (
+                {summaryQuery.isLoading ? (
                   <div
                     style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                   >
                     Loading...
                   </div>
-                ) : coachInboxQuery.isError ? (
+                ) : summaryQuery.isError ? (
                   <div
                     style={{
                       fontSize: 'var(--text-xs)',
@@ -447,7 +418,7 @@ export function InsightsPanel({
                   >
                     Unable to load inbox
                   </div>
-                ) : coachEmails.length === 0 ? (
+                ) : totalEmails === 0 ? (
                   <div
                     style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                   >
@@ -463,7 +434,7 @@ export function InsightsPanel({
                       marginTop: '2px',
                     }}
                   >
-                    {unprocessedEmails}
+                    {pendingEmails}
                     <span
                       style={{
                         fontSize: 'var(--text-xs)',
@@ -472,7 +443,7 @@ export function InsightsPanel({
                         marginLeft: '6px',
                       }}
                     >
-                      pending · {coachEmails.length} total
+                      pending · {totalEmails} total
                     </span>
                   </div>
                 )}
@@ -486,7 +457,6 @@ export function InsightsPanel({
             </Link>
           ) : null}
 
-          {/* TRAINER only: My Workload */}
           {isTrainer ? (
             <Link
               to="/trainers"
@@ -519,13 +489,13 @@ export function InsightsPanel({
                   />
                   <span>My Workload</span>
                 </div>
-                {trainersQuery.isLoading ? (
+                {summaryQuery.isLoading ? (
                   <div
                     style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
                   >
                     Loading...
                   </div>
-                ) : trainersQuery.isError ? (
+                ) : summaryQuery.isError ? (
                   <div
                     style={{
                       fontSize: 'var(--text-xs)',
@@ -570,7 +540,6 @@ export function InsightsPanel({
           ) : null}
         </div>
 
-        {/* Active Conversation Allocation Breakdown & HITL */}
         {activeBreakdownCard?.breakdown ? (
           <ScoreBreakdownCard
             cohortCode={activeBreakdownCard.cohort_code}
@@ -581,7 +550,6 @@ export function InsightsPanel({
 
         {activeHitl ? <ConfirmationCard hitl={activeHitl} onDecide={onConfirmHitl} /> : null}
 
-        {/* Recent Activity (Real Notifications) */}
         <section
           className="card"
           style={{ padding: 'var(--space-3)' }}

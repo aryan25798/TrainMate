@@ -12,7 +12,7 @@ from app.api.dependencies import get_db_manager, require_roles
 from app.api.errors import ApiError
 from app.auth.models import CallerContext, Role
 from app.config import Settings, get_settings
-from app.db import audit_repo, email_repo, user_repo
+from app.db import audit_repo, conversation_repo, email_repo, user_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction
 
@@ -81,13 +81,23 @@ async def list_coaches_for_admin(
 
 @router.get("/coach/emails")
 async def list_coach_emails(
-    limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=1000),
+    limit: int = Query(default=20, ge=1, le=50),
+    cursor: str | None = Query(default=None, max_length=128),
     caller: CallerContext = Depends(require_roles(Role.COACH)),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> dict[str, Any]:
     assert db.app_pool is not None
+    before_id = conversation_repo.decode_id_cursor(cursor) if cursor else None
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-        rows = await email_repo.list_coach_inbox(conn, caller.user_id, limit=limit, offset=offset)
-    return {"emails": rows}
+        if before_id is None:
+            rows = await email_repo.list_coach_inbox(conn, caller.user_id, limit=limit + 1, offset=0)
+            has_more = len(rows) > limit
+            items = rows[:limit]
+            next_id = int(items[-1]["email_id"]) if has_more and items else None
+        else:
+            items, next_id, has_more = await email_repo.list_coach_inbox_paginated(
+                conn, caller.user_id, limit=limit, before_id=before_id
+            )
+    next_cursor = conversation_repo.encode_id_cursor(next_id) if next_id is not None else None
+    return {"emails": items, "next_cursor": next_cursor, "has_more": has_more}

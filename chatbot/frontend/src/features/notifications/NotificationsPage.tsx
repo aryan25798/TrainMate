@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCheck } from 'lucide-react';
 import { useState } from 'react';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -8,9 +8,13 @@ export default function NotificationsPage() {
   const queryClient = useQueryClient();
   const [unreadOnly, setUnreadOnly] = useState(false);
 
-  const notifQuery = useQuery({
+  const notifQuery = useInfiniteQuery({
     queryKey: ['notifications', unreadOnly],
-    queryFn: () => fetchNotifications(unreadOnly),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      fetchNotifications(unreadOnly, { cursor: pageParam, limit: 20, signal }),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
   });
 
   const markMutation = useMutation({
@@ -21,7 +25,7 @@ export default function NotificationsPage() {
     },
   });
 
-  const items = notifQuery.data?.notifications ?? [];
+  const items = notifQuery.data?.pages.flatMap((page) => page.notifications ?? []) ?? [];
 
   return (
     <div className="page-scroll">
@@ -121,6 +125,18 @@ export default function NotificationsPage() {
               )}
             </article>
           ))}
+          {notifQuery.hasNextPage ? (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 'var(--space-2)' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={notifQuery.isFetchingNextPage}
+                onClick={() => void notifQuery.fetchNextPage()}
+              >
+                {notifQuery.isFetchingNextPage ? 'Loading older...' : 'Load older notifications'}
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
     </div>

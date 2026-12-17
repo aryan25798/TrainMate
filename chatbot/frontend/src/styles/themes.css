@@ -58,6 +58,11 @@
 
   --login-scrim: rgba(9, 10, 12, 0.56);
   --focus-ring: #34d399;
+
+  --scrollbar-size: 5px;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(170, 200, 220, 0.2);
+  --scrollbar-thumb-hover: rgba(170, 220, 230, 0.38);
 }
 
 [data-theme='light'] {
@@ -119,4 +124,9 @@
 
   --login-scrim: rgba(9, 10, 12, 0.44);
   --focus-ring: #047857;
+
+  --scrollbar-size: 5px;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(20, 30, 28, 0.18);
+  --scrollbar-thumb-hover: rgba(20, 30, 28, 0.36);
 }

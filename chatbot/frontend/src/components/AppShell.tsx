@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import {
   Bell,
   Inbox,
@@ -16,13 +16,21 @@ import {
   UsersRound,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type UIEvent,
+} from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { fetchThreads, fetchUnreadCount } from '../lib/api';
 import { useAuth } from '../lib/authContext';
 import { ShellContext } from '../lib/shellContext';
 import { useTheme } from '../lib/themeContext';
-import type { Role } from '../lib/types';
+import type { Role, ThreadSummary } from '../lib/types';
 import { TrainMateLogo } from './TrainMateLogo';
 
 const SIDEBAR_STORAGE_KEY = 'tm_sidebar_collapsed';
@@ -49,6 +57,7 @@ export function AppShell({ children }: AppShellProps) {
   const [reauthError, setReauthError] = useState<string | null>(null);
   const [reauthBusy, setReauthBusy] = useState(false);
   const [threadSearch, setThreadSearch] = useState('');
+  const [debouncedThreadSearch, setDebouncedThreadSearch] = useState('');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -96,6 +105,13 @@ export function AppShell({ children }: AppShellProps) {
     };
   }, [mobileOpen]);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedThreadSearch(threadSearch.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [threadSearch]);
+
   const unreadQuery = useQuery({
     queryKey: ['unread-count', user?.user_id, user?.role],
     queryFn: fetchUnreadCount,
@@ -103,17 +119,50 @@ export function AppShell({ children }: AppShellProps) {
     refetchInterval: 30000,
   });
 
-  const threadsQuery = useQuery({
-    queryKey: ['threads', user?.user_id],
-    queryFn: fetchThreads,
+  const threadsQuery = useInfiniteQuery({
+    queryKey: ['threads', user?.user_id, debouncedThreadSearch],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      fetchThreads({
+        cursor: pageParam,
+        q: debouncedThreadSearch || undefined,
+        limit: 20,
+        signal,
+      }),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
     enabled: Boolean(user) && !sessionExpired,
   });
+
+  const threads = useMemo(() => {
+    const seen = new Set<string>();
+    const out: ThreadSummary[] = [];
+    for (const page of threadsQuery.data?.pages ?? []) {
+      for (const item of page.threads) {
+        if (!seen.has(item.thread_id)) {
+          seen.add(item.thread_id);
+          out.push(item);
+        }
+      }
+    }
+    return out;
+  }, [threadsQuery.data?.pages]);
 
   if (!user) return <>{children}</>;
 
   const unreadCount = unreadQuery.data?.unread_count ?? 0;
-  const threads = threadsQuery.data?.threads ?? [];
   const activeThreadParam = new URLSearchParams(location.search).get('thread');
+
+  const handleThreadsScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (
+      el.scrollHeight - el.scrollTop - el.clientHeight < 80 &&
+      threadsQuery.hasNextPage &&
+      !threadsQuery.isFetchingNextPage
+    ) {
+      void threadsQuery.fetchNextPage();
+    }
+  };
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -167,12 +216,6 @@ export function AppShell({ children }: AppShellProps) {
       show: true,
     },
   ].filter((i) => i.show);
-
-  const filteredThreads = threads.filter((t) => {
-    const q = threadSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (t.title ?? t.thread_id).toLowerCase().includes(q);
-  });
 
   const initials = user.name
     .split(/\s+/)
@@ -342,6 +385,7 @@ export function AppShell({ children }: AppShellProps) {
           {/* Conversation History (Expanded only, real backend threads) */}
           {!isCollapsedDesktop ? (
             <div
+              onScroll={handleThreadsScroll}
               style={{
                 flex: '1 1 auto',
                 minHeight: 0,
@@ -363,7 +407,7 @@ export function AppShell({ children }: AppShellProps) {
               >
                 Recent Chats
               </div>
-              {threads.length > 0 ? (
+              {threads.length > 0 || threadSearch.trim().length > 0 ? (
                 <div style={{ position: 'relative', marginBottom: 'var(--space-2)' }}>
                   <Search
                     size={13}
@@ -395,7 +439,7 @@ export function AppShell({ children }: AppShellProps) {
                   />
                 </div>
               ) : null}
-              {filteredThreads.length === 0 ? (
+              {threads.length === 0 ? (
                 <div
                   style={{
                     fontSize: 'var(--text-xs)',
@@ -403,11 +447,15 @@ export function AppShell({ children }: AppShellProps) {
                     padding: '4px 10px',
                   }}
                 >
-                  {threads.length === 0 ? 'No conversations yet' : 'No matching conversations'}
+                  {threadsQuery.isLoading || threadsQuery.isFetching
+                    ? 'Loading conversations...'
+                    : debouncedThreadSearch
+                      ? 'No matching conversations'
+                      : 'No conversations yet'}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                  {filteredThreads.slice(0, 20).map((t) => {
+                  {threads.map((t) => {
                     const isActive = location.pathname === '/' && activeThreadParam === t.thread_id;
                     return (
                       <button
@@ -422,6 +470,17 @@ export function AppShell({ children }: AppShellProps) {
                       </button>
                     );
                   })}
+                  {threadsQuery.isFetchingNextPage ? (
+                    <div
+                      style={{
+                        fontSize: 'var(--text-xs)',
+                        color: 'var(--ink-muted)',
+                        padding: '6px 10px',
+                      }}
+                    >
+                      Loading more...
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>

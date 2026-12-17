@@ -3,9 +3,11 @@ import type {
   CoachEmailItem,
   CohortRecord,
   EmailSyncOutcome,
+  HistoryMessage,
   NotificationItem,
   Role,
   ScoreBreakdown,
+  ThreadSummary,
   TrainerRecord,
 } from './types';
 
@@ -242,35 +244,36 @@ export async function confirmHitlRequest(body: {
   });
 }
 
-export async function fetchHistory(threadId: string): Promise<{
+export async function fetchHistory(
+  threadId: string,
+  opts?: { beforeCursor?: string | null; limit?: number; signal?: AbortSignal },
+): Promise<{
   thread_id: string;
-  messages: Array<{
-    message_id: number;
-    role: 'user' | 'assistant' | 'system';
-    content: string;
-    tool_events?: Array<Record<string, unknown>>;
-    cards?: Array<Record<string, unknown>>;
-    hitl_id?: string | null;
-    hitl_status?: string | null;
-    hitl_action_name?: string | null;
-    hitl_consequence_summary?: string | null;
-    hitl_expires_at?: string | null;
-    hitl_target_ids?: string[] | null;
-    created_at: string;
-  }>;
+  messages: HistoryMessage[];
+  next_cursor?: string | null;
+  has_more?: boolean;
 }> {
-  return apiFetch(`/api/agent/history?thread_id=${encodeURIComponent(threadId)}`);
+  const params = new URLSearchParams({ thread_id: threadId });
+  if (opts?.limit) params.set('limit', String(opts.limit));
+  if (opts?.beforeCursor) params.set('before_cursor', opts.beforeCursor);
+  return apiFetch(`/api/agent/history?${params.toString()}`, { signal: opts?.signal });
 }
 
-export async function fetchThreads(): Promise<{
-  threads: Array<{
-    thread_id: string;
-    title: string | null;
-    active_role: Role;
-    updated_at: string;
-  }>;
+export async function fetchThreads(opts?: {
+  cursor?: string | null;
+  q?: string;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  threads: ThreadSummary[];
+  next_cursor?: string | null;
+  has_more?: boolean;
 }> {
-  return apiFetch('/api/agent/threads');
+  const params = new URLSearchParams();
+  params.set('limit', String(opts?.limit ?? 20));
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  if (opts?.q?.trim()) params.set('q', opts.q.trim());
+  return apiFetch(`/api/agent/threads?${params.toString()}`, { signal: opts?.signal });
 }
 
 export async function fetchUnreadCount(): Promise<{ unread_count: number }> {
@@ -279,8 +282,18 @@ export async function fetchUnreadCount(): Promise<{ unread_count: number }> {
 
 export async function fetchNotifications(
   unreadOnly = false,
-): Promise<{ notifications: NotificationItem[] }> {
-  return apiFetch(`/api/notifications?unread_only=${unreadOnly ? 'true' : 'false'}`);
+  opts?: { cursor?: string | null; limit?: number; signal?: AbortSignal },
+): Promise<{
+  notifications: NotificationItem[];
+  next_cursor?: string | null;
+  has_more?: boolean;
+}> {
+  const params = new URLSearchParams({
+    unread_only: unreadOnly ? 'true' : 'false',
+    limit: String(opts?.limit ?? 20),
+  });
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  return apiFetch(`/api/notifications?${params.toString()}`, { signal: opts?.signal });
 }
 
 export async function markNotificationsRead(
@@ -292,8 +305,18 @@ export async function markNotificationsRead(
   });
 }
 
-export async function fetchCoachInbox(): Promise<{ emails: CoachEmailItem[] }> {
-  return apiFetch('/api/coach/emails');
+export async function fetchCoachInbox(opts?: {
+  cursor?: string | null;
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  emails: CoachEmailItem[];
+  next_cursor?: string | null;
+  has_more?: boolean;
+}> {
+  const params = new URLSearchParams({ limit: String(opts?.limit ?? 20) });
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  return apiFetch(`/api/coach/emails?${params.toString()}`, { signal: opts?.signal });
 }
 
 export async function runEmailSync(): Promise<{
@@ -322,9 +345,13 @@ export async function sendAdminEmail(body: {
 
 export async function fetchCohorts(
   query?: string,
+  opts?: { limit?: number; offset?: number; signal?: AbortSignal },
 ): Promise<{ count: number; cohorts: CohortRecord[] }> {
-  const qs = query ? `?query=${encodeURIComponent(query)}` : '';
-  return apiFetch(`/api/cohorts${qs}`);
+  const params = new URLSearchParams();
+  if (query?.trim()) params.set('query', query.trim());
+  params.set('limit', String(opts?.limit ?? 24));
+  params.set('offset', String(opts?.offset ?? 0));
+  return apiFetch(`/api/cohorts?${params.toString()}`, { signal: opts?.signal });
 }
 
 export async function fetchCohortDetail(cohortId: number): Promise<{
@@ -338,10 +365,37 @@ export async function fetchCohortDetail(cohortId: number): Promise<{
   return apiFetch(`/api/cohorts/${cohortId}`);
 }
 
-export async function fetchTrainers(): Promise<{ count: number; trainers: TrainerRecord[] }> {
-  return apiFetch('/api/trainers');
+export async function fetchTrainers(
+  query?: string,
+  opts?: { limit?: number; offset?: number; signal?: AbortSignal },
+): Promise<{ count: number; trainers: TrainerRecord[] }> {
+  const params = new URLSearchParams();
+  if (query?.trim()) params.set('query', query.trim());
+  params.set('limit', String(opts?.limit ?? 24));
+  params.set('offset', String(opts?.offset ?? 0));
+  return apiFetch(`/api/trainers?${params.toString()}`, { signal: opts?.signal });
 }
 
 export async function fetchTrainerDetail(trainerId: number): Promise<{ trainer: TrainerRecord }> {
   return apiFetch(`/api/trainers/${trainerId}`);
+}
+
+export interface InsightsSummary {
+  role: Role;
+  total_cohorts: number;
+  pending_allocations?: number;
+  active_trainers?: number;
+  total_trainers?: number;
+  pending_emails?: number;
+  total_emails?: number;
+  trainer_profile?: {
+    current_workload: number;
+    max_workload: number;
+    available_from: string;
+    available_till: string;
+  } | null;
+}
+
+export async function fetchInsightsSummary(signal?: AbortSignal): Promise<InsightsSummary> {
+  return apiFetch('/api/insights/summary', { signal });
 }

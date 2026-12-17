@@ -129,8 +129,8 @@ async def chat_stream(
             active_role=caller.role.value,
             title=payload.message.strip()[:80],
         )
-        history_rows = await conversation_repo.list_messages(
-            conn, thread_id=thread_id, user_id=caller.user_id, limit=20, offset=0
+        history_rows, _, _ = await conversation_repo.list_messages_paginated(
+            conn, thread_id=thread_id, user_id=caller.user_id, limit=20
         )
         await conversation_repo.append_message(
             conn,
@@ -418,22 +418,25 @@ async def run_email_sync(
 @router.get("/threads")
 async def list_threads(
     limit: int = Query(default=20, ge=1, le=50),
-    offset: int = Query(default=0, ge=0, le=1000),
+    cursor: str | None = Query(default=None, max_length=256),
+    q: str | None = Query(default=None, max_length=120),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> dict[str, Any]:
     assert db.app_pool is not None
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-        rows = await conversation_repo.list_threads(conn, caller.user_id, limit=limit, offset=offset)
-    return {"threads": rows}
+        items, next_cursor, has_more = await conversation_repo.list_threads_paginated(
+            conn, caller.user_id, limit=limit, cursor=cursor, query=q
+        )
+    return {"threads": items, "items": items, "next_cursor": next_cursor, "has_more": has_more}
 
 
 @router.get("/history")
 async def get_history(
     thread_id: str = Query(min_length=1, max_length=128),
-    limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=5000),
+    limit: int = Query(default=40, ge=1, le=100),
+    before_cursor: str | None = Query(default=None, max_length=128),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
@@ -443,7 +446,7 @@ async def get_history(
         thread = await conversation_repo.get_thread(conn, thread_id)
         if thread is not None and int(thread["user_id"]) != caller.user_id:
             raise ApiError(403, "forbidden", "Thread does not belong to the signed-in user")
-        rows = await conversation_repo.list_messages(
-            conn, thread_id=thread_id, user_id=caller.user_id, limit=limit, offset=offset
+        items, next_cursor, has_more = await conversation_repo.list_messages_paginated(
+            conn, thread_id=thread_id, user_id=caller.user_id, limit=limit, before_cursor=before_cursor
         )
-    return {"thread_id": thread_id, "messages": rows}
+    return {"thread_id": thread_id, "messages": items, "next_cursor": next_cursor, "has_more": has_more}

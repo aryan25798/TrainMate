@@ -150,3 +150,25 @@ export interface NotificationItem {
   is_read: boolean;
   created_date: string;
 }
+
+export interface ThreadSummary {
+  thread_id: string;
+  title: string | null;
+  active_role: Role;
+  updated_at: string;
+}
+
+export interface HistoryMessage {
+  message_id: number;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  tool_events?: Array<Record<string, unknown>>;
+  cards?: Array<Record<string, unknown>>;
+  hitl_id?: string | null;
+  hitl_status?: string | null;
+  hitl_action_name?: string | null;
+  hitl_consequence_summary?: string | null;
+  hitl_expires_at?: string | null;
+  hitl_target_ids?: string[] | null;
+  created_at: string;
+}

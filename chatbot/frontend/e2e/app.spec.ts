@@ -48,7 +48,23 @@ async function installApiRoutes(page: import('@playwright/test').Page) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ threads: [] }),
+        body: JSON.stringify({ threads: [], next_cursor: null, has_more: false }),
+      });
+    }
+    if (path === '/api/insights/summary') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          role: 'COACH',
+          total_cohorts: 1,
+          active_cohorts: 1,
+          pending_allocations: 0,
+          active_trainers: 1,
+          available_trainers: 1,
+          unread_notifications: 2,
+          pending_emails: 1,
+        }),
       });
     }
     if (path === '/api/cohorts') {
@@ -65,18 +81,18 @@ async function installApiRoutes(page: import('@playwright/test').Page) {
         body: JSON.stringify({ count: 0, trainers: [] }),
       });
     }
-    if (path.startsWith('/api/notifications?')) {
+    if (path === '/api/notifications') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ notifications: [] }),
+        body: JSON.stringify({ notifications: [], next_cursor: null, has_more: false }),
       });
     }
     if (path.startsWith('/api/agent/history')) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ thread_id: 't1', messages: [] }),
+        body: JSON.stringify({ thread_id: 't1', messages: [], next_cursor: null, has_more: false }),
       });
     }
     if (path === '/api/agent/chat') {
@@ -169,6 +185,8 @@ async function installApiRoutes(page: import('@playwright/test').Page) {
               outcome: null,
             },
           ],
+          next_cursor: null,
+          has_more: false,
         }),
       });
     }
@@ -320,4 +338,121 @@ test('No horizontal overflow at 200% browser zoom on 1280px desktop', async ({ p
     () => document.documentElement.scrollWidth > window.innerWidth,
   );
   expect(zoomOverflow).toBe(false);
+});
+
+test('Large dataset cursor pagination and message virtualization (1000 threads, 1500 messages)', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installApiRoutes(page);
+
+  const threadRequests: Array<{ cursor: string | null; limit: string | null }> = [];
+  const historyRequests: Array<{ beforeCursor: string | null; limit: string | null }> = [];
+
+  // Override /api/agent/threads and /api/agent/history with large paginated datasets
+  await page.route('**/api/agent/threads*', async (route) => {
+    const url = new URL(route.request().url());
+    const cursor = url.searchParams.get('cursor');
+    const limitParam = url.searchParams.get('limit');
+    threadRequests.push({ cursor, limit: limitParam });
+    const startIdx = cursor ? Number(cursor) : 1000;
+    const count = 20;
+    const threads = Array.from({ length: count }, (_, i) => {
+      const id = startIdx - i;
+      return {
+        thread_id: `thread-${id}`,
+        title: `Cohort Ops Thread ${id}`,
+        updated_at: new Date(Date.now() - i * 60_000).toISOString(),
+      };
+    });
+    const nextIdx = startIdx - count;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        threads,
+        next_cursor: nextIdx > 0 ? String(nextIdx) : null,
+        has_more: nextIdx > 0,
+      }),
+    });
+  });
+
+  await page.route('**/api/agent/history*', async (route) => {
+    const url = new URL(route.request().url());
+    const threadId = url.searchParams.get('thread_id') ?? 'thread-1000';
+    const beforeCursor = url.searchParams.get('before_cursor');
+    const limitParam = url.searchParams.get('limit');
+    historyRequests.push({ beforeCursor, limit: limitParam });
+
+    const endId = beforeCursor ? Number(beforeCursor) - 1 : 1500;
+    const pageCount = 50;
+    const startId = Math.max(1, endId - pageCount + 1);
+    const messages = Array.from({ length: endId - startId + 1 }, (_, i) => {
+      const msgId = startId + i;
+      return {
+        message_id: msgId,
+        role: msgId % 2 === 1 ? 'user' : 'assistant',
+        content: `Operational message #${msgId} in ${threadId}`,
+        tool_events: [],
+        cards: [],
+        created_at: new Date(Date.now() - (1500 - msgId) * 1000).toISOString(),
+      };
+    });
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        thread_id: threadId,
+        messages,
+        next_cursor: startId > 1 ? String(startId) : null,
+        has_more: startId > 1,
+      }),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
+  await page.getByLabel('Password', { exact: true }).fill('coach123');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  // Verify initial Recent Chats page loaded only 20 items
+  await expect(page.getByRole('button', { name: 'Cohort Ops Thread 1000' })).toBeVisible();
+  expect(threadRequests.length).toBeGreaterThanOrEqual(1);
+  expect(threadRequests[0]).toEqual({ cursor: null, limit: '20' });
+  expect(await page.locator('.sidebar-thread-link').count()).toBe(20);
+
+  // Scroll Recent Chats list to bottom to trigger cursor page 2
+  const recentScrollContainer = page.locator('.sidebar-thread-link').first().locator('xpath=../..');
+  await recentScrollContainer.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+  });
+  await expect(page.getByRole('button', { name: 'Cohort Ops Thread 980' })).toBeVisible();
+  expect(threadRequests.some((r) => r.cursor === '980')).toBe(true);
+  expect(await page.locator('.sidebar-thread-link').count()).toBe(40);
+
+  // Open Thread 1000 -> loads latest 50 messages and virtualizes DOM nodes
+  await page.getByRole('button', { name: 'Cohort Ops Thread 1000' }).click();
+  await expect(page.getByText('Operational message #1500 in thread-1000')).toBeVisible();
+  expect(historyRequests[0]).toEqual({ beforeCursor: null, limit: '40' });
+
+  const initialRenderedRows = await page.locator('[data-testid="chat-message-row"]').count();
+  expect(initialRenderedRows).toBeLessThan(40);
+
+  // Scroll to top of chat to trigger loading older messages without jumping to bottom
+  await page.locator('.chat-scroll').evaluate((el) => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+  });
+  await expect
+    .poll(() => historyRequests.some((r) => r.beforeCursor === '1451'))
+    .toBe(true);
+
+  // Verify scroll position was preserved (not reset to 0 or jumped to bottom)
+  const scrollState = await page.locator('.chat-scroll').evaluate((el) => ({
+    top: el.scrollTop,
+    max: el.scrollHeight - el.clientHeight,
+  }));
+  expect(scrollState.top).toBeGreaterThan(0);
+  expect(scrollState.top).toBeLessThan(scrollState.max);
 });

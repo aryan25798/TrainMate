@@ -58,6 +58,51 @@ async def list_coach_inbox(
         return list(await cur.fetchall())
 
 
+async def list_coach_inbox_paginated(
+    conn: AsyncConnection[Any],
+    coach_user_id: int,
+    *,
+    limit: int = 20,
+    before_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int | None, bool]:
+    async with conn.cursor() as cur:
+        if before_id is not None:
+            await cur.execute(
+                """
+                SELECT e.email_id, e.sender_user_id, e.sender_email,
+                       e.recipient_coach_user_id, e.subject, e.body, e.received_at,
+                       s.sync_log_id, s.outcome, s.cohort_id, s.cohort_code,
+                       s.fingerprint, s.details, s.processed_at
+                FROM chatbot.simulated_email e
+                LEFT JOIN chatbot.email_cohort_sync_log s ON s.email_id = e.email_id
+                WHERE e.recipient_coach_user_id = %s AND e.email_id < %s
+                ORDER BY e.email_id DESC
+                LIMIT %s
+                """,
+                (coach_user_id, before_id, limit + 1),
+            )
+        else:
+            await cur.execute(
+                """
+                SELECT e.email_id, e.sender_user_id, e.sender_email,
+                       e.recipient_coach_user_id, e.subject, e.body, e.received_at,
+                       s.sync_log_id, s.outcome, s.cohort_id, s.cohort_code,
+                       s.fingerprint, s.details, s.processed_at
+                FROM chatbot.simulated_email e
+                LEFT JOIN chatbot.email_cohort_sync_log s ON s.email_id = e.email_id
+                WHERE e.recipient_coach_user_id = %s
+                ORDER BY e.email_id DESC
+                LIMIT %s
+                """,
+                (coach_user_id, limit + 1),
+            )
+        rows = [dict(r) for r in await cur.fetchall()]
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_id = int(items[-1]["email_id"]) if has_more and items else None
+    return items, next_id, has_more
+
+
 async def list_unprocessed_emails(
     conn: AsyncConnection[Any],
     coach_user_id: int,

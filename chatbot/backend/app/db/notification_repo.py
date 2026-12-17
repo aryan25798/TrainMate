@@ -87,6 +87,44 @@ async def list_notifications(
         return [dict(r) for r in await cur.fetchall()]
 
 
+async def list_notifications_paginated(
+    conn: AsyncConnection[dict[str, Any]],
+    user_id: int,
+    *,
+    unread_only: bool = False,
+    limit: int = 20,
+    before_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int | None, bool]:
+    clauses: list[sql.Composable] = [sql.SQL("n.receiver_user_id = %s")]
+    params: list[Any] = [user_id]
+    if unread_only:
+        clauses.append(sql.SQL("n.is_read = false"))
+    if before_id is not None:
+        clauses.append(sql.SQL("n.notification_id < %s"))
+        params.append(before_id)
+    params.append(limit + 1)
+
+    stmt = sql.SQL(
+        """
+        SELECT n.notification_id, n.cohort_id, n.receiver_user_id,
+               n.notification_type, n.message, n.is_read, n.created_date,
+               c.cohort_code
+        FROM public.notification n
+        LEFT JOIN public.cohort c ON c.cohort_id = n.cohort_id
+        WHERE {where_clause}
+        ORDER BY n.notification_id DESC
+        LIMIT %s
+        """
+    ).format(where_clause=sql.SQL(" AND ").join(clauses))
+    async with conn.cursor() as cur:
+        await cur.execute(stmt, params)
+        rows = [dict(r) for r in await cur.fetchall()]
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_id = int(items[-1]["notification_id"]) if has_more and items else None
+    return items, next_id, has_more
+
+
 async def mark_notifications_read(
     conn: AsyncConnection[dict[str, Any]],
     user_id: int,

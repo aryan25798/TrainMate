@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -10,9 +10,12 @@ export default function CoachInboxPage() {
   const [lastOutcomes, setLastOutcomes] = useState<EmailSyncOutcome[] | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
 
-  const inboxQuery = useQuery({
+  const inboxQuery = useInfiniteQuery({
     queryKey: ['coach-inbox'],
-    queryFn: fetchCoachInbox,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => fetchCoachInbox({ cursor: pageParam, limit: 20, signal }),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
   });
 
   const syncMutation = useMutation({
@@ -31,7 +34,7 @@ export default function CoachInboxPage() {
     },
   });
 
-  const emails = inboxQuery.data?.emails ?? [];
+  const emails = inboxQuery.data?.pages.flatMap((page) => page.emails ?? []) ?? [];
 
   return (
     <div className="page-scroll">
@@ -204,6 +207,18 @@ export default function CoachInboxPage() {
               </article>
             ))}
           </div>
+          {inboxQuery.hasNextPage ? (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 'var(--space-3)' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={inboxQuery.isFetchingNextPage}
+                onClick={() => void inboxQuery.fetchNextPage()}
+              >
+                {inboxQuery.isFetchingNextPage ? 'Loading older...' : 'Load older emails'}
+              </button>
+            </div>
+          ) : null}
         </>
       )}
     </div>
