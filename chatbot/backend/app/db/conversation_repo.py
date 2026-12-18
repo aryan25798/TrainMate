@@ -1,4 +1,4 @@
-"""Conversation thread/message persistence with keyset cursor pagination."""
+"""Conversation thread/message persistence backed by dedicated chat_thread & chat_message tables."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from typing import Any
 
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
+
+_MAX_STRUCTURED_BYTES = 32_768
 
 
 def encode_thread_cursor(updated_at: datetime, thread_id: str) -> str:
@@ -38,6 +40,21 @@ def decode_id_cursor(cursor: str) -> int | None:
         return None
 
 
+def _truncate_structured(cards: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    if not cards:
+        return []
+    encoded = json.dumps(cards, default=str).encode("utf-8")
+    if len(encoded) <= _MAX_STRUCTURED_BYTES:
+        return cards
+    return [
+        {
+            "type": "truncated_notice",
+            "message": "Structured payload truncated to keep history under 100 KB.",
+            "original_count": len(cards),
+        }
+    ]
+
+
 async def ensure_thread(
     conn: AsyncConnection[Any],
     *,
@@ -46,23 +63,57 @@ async def ensure_thread(
     active_role: str,
     title: str | None = None,
 ) -> None:
+    """Concurrency-safe thread upsert (ON CONFLICT DO NOTHING, then owner-scoped update)."""
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            INSERT INTO chatbot.conversation_thread (thread_id, user_id, active_role, title)
+            INSERT INTO chatbot.chat_thread (id, user_id, active_role, title)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (thread_id) DO UPDATE
-            SET updated_at = NOW(),
-                active_role = EXCLUDED.active_role
+            ON CONFLICT (id) DO NOTHING
             """,
             (thread_id, user_id, active_role, title[:200] if title else None),
+        )
+        await cur.execute(
+            """
+            UPDATE chatbot.chat_thread
+            SET updated_at = NOW(),
+                active_role = %s
+            WHERE id = %s AND user_id = %s
+            """,
+            (active_role, thread_id, user_id),
+        )
+
+
+async def update_thread_title(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+    title: str,
+) -> None:
+    cleaned = title.strip()[:200]
+    if not cleaned:
+        return
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE chatbot.chat_thread
+            SET title = %s
+            WHERE id = %s AND user_id = %s
+            """,
+            (cleaned, thread_id, user_id),
         )
 
 
 async def get_thread(conn: AsyncConnection[Any], thread_id: str) -> dict[str, Any] | None:
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT * FROM chatbot.conversation_thread WHERE thread_id = %s",
+            """
+            SELECT id AS thread_id, user_id, active_role, title, last_message_preview,
+                   message_count, archived, created_at, updated_at
+            FROM chatbot.chat_thread
+            WHERE id = %s
+            """,
             (thread_id,),
         )
         return await cur.fetchone()
@@ -72,16 +123,17 @@ async def list_threads(
     conn: AsyncConnection[Any],
     user_id: int,
     *,
-    limit: int = 20,
+    limit: int = 30,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT thread_id, user_id, active_role, title, created_at, updated_at
-            FROM chatbot.conversation_thread
+            SELECT id AS thread_id, user_id, active_role, title, last_message_preview,
+                   message_count, archived, created_at, updated_at
+            FROM chatbot.chat_thread
             WHERE user_id = %s
-            ORDER BY updated_at DESC, thread_id DESC
+            ORDER BY updated_at DESC, id DESC
             LIMIT %s OFFSET %s
             """,
             (user_id, limit, offset),
@@ -93,31 +145,32 @@ async def list_threads_paginated(
     conn: AsyncConnection[Any],
     user_id: int,
     *,
-    limit: int = 20,
+    limit: int = 30,
     cursor: str | None = None,
     query: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Keyset-paginated threads with optional server-side title filtering."""
+    """Keyset-paginated threads from chat_thread only (never reads checkpoints)."""
     clauses: list[sql.Composable] = [sql.SQL("user_id = %s")]
     params: list[Any] = [user_id]
 
     if query and query.strip():
-        clauses.append(sql.SQL("COALESCE(title, thread_id) ILIKE %s"))
+        clauses.append(sql.SQL("COALESCE(title, id) ILIKE %s"))
         params.append(f"%{query.strip()}%")
 
     decoded = decode_thread_cursor(cursor) if cursor else None
     if decoded is not None:
         cur_updated, cur_tid = decoded
-        clauses.append(sql.SQL("(updated_at, thread_id) < (%s, %s)"))
+        clauses.append(sql.SQL("(updated_at, id) < (%s, %s)"))
         params.extend([cur_updated, cur_tid])
 
     params.append(limit + 1)
     stmt = sql.SQL(
         """
-        SELECT thread_id, user_id, active_role, title, created_at, updated_at
-        FROM chatbot.conversation_thread
+        SELECT id AS thread_id, user_id, active_role, title, last_message_preview,
+               message_count, archived, created_at, updated_at
+        FROM chatbot.chat_thread
         WHERE {where_clause}
-        ORDER BY updated_at DESC, thread_id DESC
+        ORDER BY updated_at DESC, id DESC
         LIMIT %s
         """
     ).format(where_clause=sql.SQL(" AND ").join(clauses))
@@ -146,14 +199,31 @@ async def append_message(
     cards: list[dict[str, Any]] | None = None,
     hitl_id: str | None = None,
 ) -> dict[str, Any]:
+    """Append message with monotonic per-thread sequence and update thread preview/count in one tx."""
+    preview = content.strip().replace("\n", " ")[:240]
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            INSERT INTO chatbot.conversation_message (
-                thread_id, user_id, role, content, tool_events, cards, hitl_id
+            UPDATE chatbot.chat_thread
+            SET message_count = message_count + 1,
+                last_message_preview = CASE WHEN %s <> '' THEN %s ELSE last_message_preview END,
+                updated_at = NOW()
+            WHERE id = %s AND user_id = %s
+            RETURNING message_count AS seq
+            """,
+            (preview, preview, thread_id, user_id),
+        )
+        seq_row = await cur.fetchone()
+        next_seq = int(seq_row["seq"]) if seq_row else 1
+
+        await cur.execute(
+            """
+            INSERT INTO chatbot.chat_message (
+                thread_id, user_id, role, content, tool_events, structured, hitl_id, sequence
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s::uuid)
-            RETURNING *
+            VALUES (%s, %s, %s, %s, %s, %s, %s::uuid, %s)
+            RETURNING id AS message_id, thread_id, user_id, role, content,
+                      tool_events, structured AS cards, hitl_id, created_at, sequence
             """,
             (
                 thread_id,
@@ -163,6 +233,7 @@ async def append_message(
                 Jsonb(tool_events or []),
                 Jsonb(cards or []),
                 hitl_id,
+                next_seq,
             ),
         )
         row = await cur.fetchone()
@@ -175,24 +246,29 @@ async def list_messages(
     *,
     thread_id: str,
     user_id: int,
-    limit: int = 50,
+    limit: int = 30,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     async with conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT m.*, h.status AS hitl_status, h.action_name AS hitl_action_name,
+            SELECT m.id AS message_id, m.thread_id, m.user_id, m.role, m.content,
+                   m.tool_events, m.structured AS cards, m.hitl_id, m.created_at, m.sequence,
+                   h.status AS hitl_status, h.action_name AS hitl_action_name,
                    h.consequence_summary AS hitl_consequence_summary, h.expires_at AS hitl_expires_at,
                    h.target_ids AS hitl_target_ids, h.decided_at AS hitl_decided_at
-            FROM chatbot.conversation_message m
+            FROM chatbot.chat_message m
             LEFT JOIN chatbot.hitl_request h ON h.hitl_id = m.hitl_id
             WHERE m.thread_id = %s AND m.user_id = %s
-            ORDER BY m.created_at ASC, m.message_id ASC
+            ORDER BY m.sequence ASC
             LIMIT %s OFFSET %s
             """,
             (thread_id, user_id, limit, offset),
         )
-        return list(await cur.fetchall())
+        rows = [dict(r) for r in await cur.fetchall()]
+    for r in rows:
+        r["cards"] = _truncate_structured(r.get("cards"))
+    return rows
 
 
 async def list_messages_paginated(
@@ -200,28 +276,30 @@ async def list_messages_paginated(
     *,
     thread_id: str,
     user_id: int,
-    limit: int = 40,
+    limit: int = 30,
     before_cursor: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """Fetch latest messages first (DESC keyset), returning oldest-to-newest chronological slice."""
+    """Fetch latest messages first (DESC keyset on sequence), returning chronological slice (< 100 KB)."""
     clauses: list[sql.Composable] = [sql.SQL("m.thread_id = %s"), sql.SQL("m.user_id = %s")]
     params: list[Any] = [thread_id, user_id]
 
-    before_id = decode_id_cursor(before_cursor) if before_cursor else None
-    if before_id is not None:
-        clauses.append(sql.SQL("m.message_id < %s"))
-        params.append(before_id)
+    before_seq = decode_id_cursor(before_cursor) if before_cursor else None
+    if before_seq is not None:
+        clauses.append(sql.SQL("m.sequence < %s"))
+        params.append(before_seq)
 
     params.append(limit + 1)
     stmt = sql.SQL(
         """
-        SELECT m.*, h.status AS hitl_status, h.action_name AS hitl_action_name,
+        SELECT m.id AS message_id, m.thread_id, m.user_id, m.role, m.content,
+               m.tool_events, m.structured AS cards, m.hitl_id, m.created_at, m.sequence,
+               h.status AS hitl_status, h.action_name AS hitl_action_name,
                h.consequence_summary AS hitl_consequence_summary, h.expires_at AS hitl_expires_at,
                h.target_ids AS hitl_target_ids, h.decided_at AS hitl_decided_at
-        FROM chatbot.conversation_message m
+        FROM chatbot.chat_message m
         LEFT JOIN chatbot.hitl_request h ON h.hitl_id = m.hitl_id
         WHERE {where_clause}
-        ORDER BY m.message_id DESC
+        ORDER BY m.sequence DESC
         LIMIT %s
         """
     ).format(where_clause=sql.SQL(" AND ").join(clauses))
@@ -234,6 +312,8 @@ async def list_messages_paginated(
     slice_desc = rows[:limit]
     next_cursor: str | None = None
     if has_more and slice_desc:
-        next_cursor = encode_id_cursor(int(slice_desc[-1]["message_id"]))
+        next_cursor = encode_id_cursor(int(slice_desc[-1]["sequence"]))
     slice_desc.reverse()
+    for r in slice_desc:
+        r["cards"] = _truncate_structured(r.get("cards"))
     return slice_desc, next_cursor, has_more

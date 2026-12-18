@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
   Inbox,
@@ -11,8 +11,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  ScrollText,
   Search,
   Sun,
+  UserCog,
   UsersRound,
   X,
 } from 'lucide-react';
@@ -26,11 +28,11 @@ import {
   type UIEvent,
 } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { fetchThreads, fetchUnreadCount } from '../lib/api';
+import { fetchHistory, fetchThreads, fetchUnreadCount } from '../lib/api';
 import { useAuth } from '../lib/authContext';
 import { ShellContext } from '../lib/shellContext';
 import { useTheme } from '../lib/themeContext';
-import type { Role, ThreadSummary } from '../lib/types';
+import { hasPermission, type Role, type ThreadSummary } from '../lib/types';
 import { TrainMateLogo } from './TrainMateLogo';
 
 const SIDEBAR_STORAGE_KEY = 'tm_sidebar_collapsed';
@@ -44,6 +46,7 @@ export function AppShell({ children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -116,7 +119,8 @@ export function AppShell({ children }: AppShellProps) {
     queryKey: ['unread-count', user?.user_id, user?.role],
     queryFn: fetchUnreadCount,
     enabled: Boolean(user) && !sessionExpired,
-    refetchInterval: 30000,
+    refetchInterval: 60000,
+    refetchIntervalInBackground: false,
   });
 
   const threadsQuery = useInfiniteQuery({
@@ -126,7 +130,7 @@ export function AppShell({ children }: AppShellProps) {
       fetchThreads({
         cursor: pageParam,
         q: debouncedThreadSearch || undefined,
-        limit: 20,
+        limit: 30,
         signal,
       }),
     getNextPageParam: (lastPage) =>
@@ -204,16 +208,28 @@ export function AppShell({ children }: AppShellProps) {
 
   const navItems = [
     { to: '/', label: 'Chat', icon: MessageSquare, show: true },
-    { to: '/cohorts', label: 'Cohorts', icon: Layers3, show: true },
-    { to: '/trainers', label: 'Trainers', icon: UsersRound, show: true },
-    { to: '/inbox', label: 'Coach Inbox', icon: Inbox, show: user.role === 'COACH' },
-    { to: '/compose-email', label: 'Send Email', icon: MailPlus, show: user.role === 'ADMIN' },
+    { to: '/cohorts', label: 'Cohorts', icon: Layers3, show: hasPermission(user, 'cohort:read') },
+    {
+      to: '/trainers',
+      label: 'Trainers',
+      icon: UsersRound,
+      show: hasPermission(user, 'trainer:read'),
+    },
+    { to: '/inbox', label: 'Coach Inbox', icon: Inbox, show: hasPermission(user, 'email:sync') },
+    {
+      to: '/compose-email',
+      label: 'Send Email',
+      icon: MailPlus,
+      show: hasPermission(user, 'email:send_simulated'),
+    },
+    { to: '/users', label: 'Users', icon: UserCog, show: hasPermission(user, 'user:read') },
+    { to: '/audit', label: 'Audit Log', icon: ScrollText, show: hasPermission(user, 'audit:read') },
     {
       to: '/notifications',
       label: 'Notifications',
       icon: Bell,
       badge: unreadCount > 0 ? unreadCount : undefined,
-      show: true,
+      show: hasPermission(user, 'notification:read'),
     },
   ].filter((i) => i.show);
 
@@ -462,6 +478,22 @@ export function AppShell({ children }: AppShellProps) {
                         key={t.thread_id}
                         type="button"
                         onClick={() => handleSelectThread(t.thread_id)}
+                        onMouseEnter={() => {
+                          void queryClient.prefetchQuery({
+                            queryKey: ['history', t.thread_id],
+                            queryFn: ({ signal }) =>
+                              fetchHistory(t.thread_id, { limit: 30, signal }),
+                            staleTime: 30_000,
+                          });
+                        }}
+                        onFocus={() => {
+                          void queryClient.prefetchQuery({
+                            queryKey: ['history', t.thread_id],
+                            queryFn: ({ signal }) =>
+                              fetchHistory(t.thread_id, { limit: 30, signal }),
+                            staleTime: 30_000,
+                          });
+                        }}
                         className={`sidebar-link sidebar-thread-link ${isActive ? 'active' : ''}`}
                         style={{ fontWeight: isActive ? 600 : 400 }}
                         title={t.title ?? t.thread_id}

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.dependencies import get_current_caller, get_db_manager
-from app.auth.models import CallerContext
+from app.auth.models import CallerContext, Role
 from app.config import Settings, get_settings
 from app.db import conversation_repo, notification_repo
 from app.db.pool import DatabaseManager
@@ -37,6 +37,7 @@ async def unread_count(
 @router.get("")
 async def list_notifications(
     unread_only: bool = Query(default=False),
+    scope: str = Query(default="own"),
     limit: int = Query(default=20, ge=1, le=50),
     cursor: str | None = Query(default=None, max_length=128),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
@@ -45,8 +46,14 @@ async def list_notifications(
 ) -> dict[str, Any]:
     assert db.app_pool is not None
     before_id = conversation_repo.decode_id_cursor(cursor) if cursor else None
-    async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-        if before_id is None:
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+    ) as conn:
+        if caller.role == Role.ADMIN and scope == "all":
+            items, next_id, has_more = await notification_repo.list_all_notifications_paginated(
+                conn, unread_only=unread_only, limit=limit, before_id=before_id
+            )
+        elif before_id is None:
             rows = await notification_repo.list_notifications(
                 conn, caller.user_id, unread_only=unread_only, limit=limit + 1, offset=0
             )

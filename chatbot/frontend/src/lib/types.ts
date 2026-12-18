@@ -8,6 +8,39 @@ export interface UserProfile {
   available_roles: Role[];
   coach_id: number | null;
   trainer_id: number | null;
+  permissions?: string[];
+}
+
+export function hasPermission(user: UserProfile | null | undefined, perm: string): boolean {
+  if (!user) return false;
+  if (Array.isArray(user.permissions) && user.permissions.length > 0) {
+    return user.permissions.includes(perm);
+  }
+  if (user.role === 'ADMIN') {
+    return (
+      perm !== 'email:sync' && perm !== 'email:list_unprocessed' && perm !== 'email:record_sync'
+    );
+  }
+  if (user.role === 'COACH') {
+    return [
+      'cohort:read',
+      'cohort:create',
+      'cohort:update',
+      'cohort:change_status',
+      'allocation:run',
+      'allocation:explain',
+      'allocation:reallocate',
+      'trainer:read',
+      'trainer:capacity',
+      'trainer:eligibility',
+      'email:sync',
+      'notification:read',
+      'notification:mark_read',
+    ].includes(perm);
+  }
+  return ['cohort:read', 'trainer:read', 'notification:read', 'notification:mark_read'].includes(
+    perm,
+  );
 }
 
 export interface AuthSession {
@@ -76,6 +109,13 @@ export interface TrainerRecord {
   workload_ratio?: string;
 }
 
+export interface HITLPreviewRow {
+  target: string;
+  field: string;
+  old_value: string;
+  new_value: string;
+}
+
 export interface HITLRequest {
   hitl_id: string;
   thread_id: string;
@@ -83,10 +123,39 @@ export interface HITLRequest {
   tool_name: string;
   target_ids: string[];
   consequence_summary: string;
+  warnings?: string[];
+  preview_rows?: HITLPreviewRow[];
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'EXECUTED' | 'FAILED';
   expires_at: string;
   destructive?: boolean;
   decided_at?: string | null;
+}
+
+export interface AdminUserItem {
+  user_id: number;
+  name: string;
+  email: string;
+  role: Role;
+  trainer_id?: number | null;
+  created_date?: string | null;
+  updated_date?: string | null;
+  version: number;
+}
+
+export interface AuditLogItem {
+  audit_id: number;
+  actor_user_id: number;
+  actor_name?: string | null;
+  actor_email?: string | null;
+  actor_role: string;
+  action_type: string;
+  tool_name: string;
+  redacted_args: Record<string, unknown>;
+  result_status: string;
+  result_summary: Record<string, unknown>;
+  thread_id?: string | null;
+  request_id?: string | null;
+  created_at: string;
 }
 
 export interface CardData {

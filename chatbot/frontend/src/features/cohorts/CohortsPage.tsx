@@ -1,13 +1,42 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Plus } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { CohortCard } from '../../components/CohortCard';
-import { fetchCohorts } from '../../lib/api';
+import { createCohort, fetchCohorts } from '../../lib/api';
+import { useAuth } from '../../lib/authContext';
+import { hasPermission } from '../../lib/types';
 
 const PAGE_SIZE = 24;
 
 export default function CohortsPage() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [form, setForm] = useState({
+    cohort_code: '',
+    service_line: '',
+    stream: '',
+    required_skill: '',
+    trainee_count: 30,
+    start_date: '',
+    end_date: '',
+    location: '',
+    vertical: 'General',
+  });
+
+  const createMut = useMutation({
+    mutationFn: createCohort,
+    onSuccess: () => {
+      setCreateOpen(false);
+      setCreateError(null);
+      void queryClient.invalidateQueries({ queryKey: ['cohorts'] });
+    },
+    onError: (err) =>
+      setCreateError(err instanceof Error ? err.message : 'Failed to create cohort'),
+  });
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(search.trim()), 300);
@@ -41,15 +70,32 @@ export default function CohortsPage() {
         }}
       >
         <h1 style={{ margin: 0, fontSize: 'var(--text-xl)' }}>Cohorts</h1>
-        <input
-          type="search"
-          aria-label="Filter cohorts"
-          className="input"
-          style={{ maxWidth: '280px' }}
-          placeholder="Search code, skill, location..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div
+          style={{ display: 'flex', gap: 'var(--space-2)', flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <input
+            type="search"
+            aria-label="Filter cohorts"
+            className="input"
+            style={{ maxWidth: '280px' }}
+            placeholder="Search code, skill, location..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {hasPermission(user, 'cohort:create') ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setCreateError(null);
+                setCreateOpen(true);
+              }}
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden="true" />
+              <span>New Cohort</span>
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {cohortsQuery.isLoading ? (
@@ -90,6 +136,151 @@ export default function CohortsPage() {
           ) : null}
         </>
       )}
+
+      {createOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create cohort"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 75,
+            background: 'rgba(4, 9, 17, 0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'var(--space-4)',
+          }}
+        >
+          <form
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--space-2)',
+            }}
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              createMut.mutate(form);
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: 'var(--text-md)' }}>Create Cohort</h2>
+            {createError ? (
+              <div
+                role="alert"
+                style={{ color: 'var(--status-danger-fg)', fontSize: 'var(--text-xs)' }}
+              >
+                {createError}
+              </div>
+            ) : null}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-2)' }}>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Cohort Code
+                <input
+                  className="input"
+                  required
+                  value={form.cohort_code}
+                  onChange={(e) => setForm({ ...form, cohort_code: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Service Line
+                <input
+                  className="input"
+                  required
+                  value={form.service_line}
+                  onChange={(e) => setForm({ ...form, service_line: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Stream
+                <input
+                  className="input"
+                  required
+                  value={form.stream}
+                  onChange={(e) => setForm({ ...form, stream: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Location
+                <input
+                  className="input"
+                  required
+                  value={form.location}
+                  onChange={(e) => setForm({ ...form, location: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Start Date
+                <input
+                  type="date"
+                  className="input"
+                  required
+                  value={form.start_date}
+                  onChange={(e) => setForm({ ...form, start_date: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                End Date
+                <input
+                  type="date"
+                  className="input"
+                  required
+                  value={form.end_date}
+                  onChange={(e) => setForm({ ...form, end_date: e.target.value })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Trainee Count
+                <input
+                  type="number"
+                  min={1}
+                  className="input"
+                  required
+                  value={form.trainee_count}
+                  onChange={(e) => setForm({ ...form, trainee_count: Number(e.target.value) })}
+                />
+              </label>
+              <label style={{ fontSize: 'var(--text-xs)' }}>
+                Vertical
+                <input
+                  className="input"
+                  value={form.vertical}
+                  onChange={(e) => setForm({ ...form, vertical: e.target.value })}
+                />
+              </label>
+            </div>
+            <label style={{ fontSize: 'var(--text-xs)' }}>
+              Required Skills
+              <input
+                className="input"
+                required
+                value={form.required_skill}
+                onChange={(e) => setForm({ ...form, required_skill: e.target.value })}
+              />
+            </label>
+            <div
+              style={{
+                display: 'flex',
+                gap: 'var(--space-2)',
+                justifyContent: 'flex-end',
+                marginTop: 'var(--space-2)',
+              }}
+            >
+              <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={createMut.isPending}>
+                {createMut.isPending ? 'Creating...' : 'Create & Allocate'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 }

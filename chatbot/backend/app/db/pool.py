@@ -21,11 +21,13 @@ class DatabaseManager:
 
     async def open(self) -> None:
         """Open connection pools (never passes queries before ready)."""
-        kwargs: dict[str, Any] = {"row_factory": dict_row, "autocommit": False}
+        # Disable server-side prepared statements on app_pool so transaction-mode poolers work safely
+        kwargs: dict[str, Any] = {"row_factory": dict_row, "autocommit": False, "prepare_threshold": 0}
         self.app_pool = AsyncConnectionPool(
             conninfo=self._settings.database_url,
             min_size=self._settings.db_pool_min_size,
             max_size=self._settings.db_pool_max_size,
+            timeout=10.0,
             connection_class=AsyncConnection[dict[str, Any]],
             kwargs=kwargs,
             check=AsyncConnectionPool.check_connection,

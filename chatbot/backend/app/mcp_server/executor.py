@@ -7,15 +7,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.allocation.scorer import calculate_breakdown, evaluate_trainer
 from app.auth.models import CallerContext
 from app.config import Settings
-from app.db import audit_repo, cohort_repo, hitl_repo, notification_repo, trainer_repo
+from app.db import audit_repo, cohort_repo, hitl_repo, notification_repo, trainer_repo, user_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction, run_with_transient_retry
 from app.guardrail.hitl import build_hitl_proposal, requires_hitl
 from app.guardrail.policy import AuthorizationError, assert_cohort_write_access, check_tool_role
 from app.mcp_server.registry import TOOL_REGISTRY
 from app.mcp_server.schemas import ToolErrorCode, ToolErrorModel, ToolExecutionResult
+from app.mcp_server.tx_helpers import row_to_cohort_input, row_to_trainer_input
 from app.observability.logging import get_logger
 from app.observability.metrics import AUTH_DENIALS_TOTAL, TOOL_CALLS_TOTAL
 from app.observability.tracing import traced_span
@@ -90,23 +92,44 @@ class ToolExecutor:
         validated_dict = validated.model_dump(mode="json")
 
         # 3. HITL confirmation gate (unless explicitly resumed by verified /api/agent/confirm)
-        if not hitl_approved and requires_hitl(tool_name, validated_dict):
-            return await self._create_hitl_pause(
-                caller=caller,
-                tool_name=tool_name,
-                validated_dict=validated_dict,
-                thread_id=thread_id or "default",
-                idempotency_key=idempotency_key,
-                request_id=request_id,
-            )
+        if not hitl_approved and (tool_name == "override_cohort_status" or requires_hitl(tool_name, validated_dict)):
+            if tool_name == "override_cohort_status":
+                # Check live cohort state to decide if status override releases a trainer, cancels, or reopens
+                assert self._db.app_pool is not None
+                async with rls_transaction(
+                    self._db.app_pool,
+                    caller,
+                    set_chatbot_role=self._settings.db_set_chatbot_role,
+                    access="read",
+                ) as conn:
+                    cur_cohort = await cohort_repo.get_cohort_by_id(conn, int(validated_dict["cohort_id"]))
+                if cur_cohort is not None and requires_hitl(tool_name, validated_dict, cur_cohort):
+                    return await self._create_hitl_pause(
+                        caller=caller,
+                        tool_name=tool_name,
+                        validated_dict=validated_dict,
+                        thread_id=thread_id or "default",
+                        idempotency_key=idempotency_key,
+                        request_id=request_id,
+                    )
+            else:
+                return await self._create_hitl_pause(
+                    caller=caller,
+                    tool_name=tool_name,
+                    validated_dict=validated_dict,
+                    thread_id=thread_id or "default",
+                    idempotency_key=idempotency_key,
+                    request_id=request_id,
+                )
 
-        # 4. Transactional execution with bounded transient retry & RLS
+        # 4. Transactional execution with bounded transient retry, role-separated pool & RLS
         async def _run_tx() -> ToolExecutionResult:
             assert self._db.app_pool is not None
             async with rls_transaction(
                 self._db.app_pool,
                 caller,
                 set_chatbot_role=self._settings.db_set_chatbot_role,
+                access=spec.access,
             ) as conn:
                 try:
                     res = await spec.handler(conn, caller, validated)
@@ -170,9 +193,10 @@ class ToolExecutor:
             self._db.app_pool,
             caller,
             set_chatbot_role=self._settings.db_set_chatbot_role,
+            access="write",
         ) as conn:
             context_details: dict[str, Any] = {}
-            if tool_name in {"delete_cohort", "change_cohort_status"}:
+            if tool_name in {"delete_cohort", "change_cohort_status", "override_cohort_status"}:
                 cohort_id = int(validated_dict["cohort_id"])
                 cohort = await cohort_repo.get_cohort_by_id(conn, cohort_id)
                 if cohort is None:
@@ -192,9 +216,32 @@ class ToolExecutor:
                 notif_count = await notification_repo.count_notifications_for_cohort(conn, cohort_id)
                 context_details = {
                     "cohort_code": cohort["cohort_code"],
+                    "old_status": cohort.get("status"),
                     "assigned_trainer_name": cohort.get("assigned_trainer_name"),
                     "trainer_workload": cohort.get("trainer_current_workload"),
                     "notification_count": notif_count,
+                }
+            elif tool_name == "delete_cohorts":
+                cids = [int(c) for c in validated_dict.get("cohort_ids", [])]
+                codes: list[str] = []
+                released: list[str] = []
+                notif_total = 0
+                for cid in cids:
+                    ch = await cohort_repo.get_cohort_by_id(conn, cid)
+                    if ch is None:
+                        return ToolExecutionResult(
+                            ok=False,
+                            tool_name=tool_name,
+                            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Cohort #{cid} not found"),
+                        )
+                    codes.append(str(ch["cohort_code"]))
+                    if ch.get("assigned_trainer_name"):
+                        released.append(str(ch["assigned_trainer_name"]))
+                    notif_total += await notification_repo.count_notifications_for_cohort(conn, cid)
+                context_details = {
+                    "cohort_codes": codes,
+                    "released_trainers": sorted(set(released)),
+                    "notification_count": notif_total,
                 }
             elif tool_name == "override_trainer":
                 cohort_id = int(validated_dict["cohort_id"])
@@ -213,10 +260,28 @@ class ToolExecutor:
                         tool_name=tool_name,
                         error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{new_tid} not found"),
                     )
+                cohort_input = row_to_cohort_input(cohort)
+                prev_cnt = await cohort_repo.count_completed_cohorts_before(conn, new_tid, cohort_input.start_date)
+                ev = evaluate_trainer(row_to_trainer_input(new_t), cohort_input, prev_cnt)
+                bd = ev.breakdown or calculate_breakdown(row_to_trainer_input(new_t), cohort_input, prev_cnt)
+                warnings: list[str] = []
+                if not ev.eligible:
+                    if bd.skill_score == 0:
+                        warnings.append("No required skill matches")
+                    if bd.availability_score == 0:
+                        warnings.append(
+                            f"Availability ({new_t['available_from']} to {new_t['available_till']}) "
+                            f"does not cover cohort dates ({cohort['start_date']} to {cohort['end_date']})"
+                        )
+                    if int(new_t["current_workload"]) >= int(new_t["max_workload"]):
+                        warnings.append(
+                            f"Workload at capacity ({new_t['current_workload']} of {new_t['max_workload']})"
+                        )
                 context_details = {
                     "cohort_code": cohort["cohort_code"],
                     "old_trainer_name": cohort.get("assigned_trainer_name"),
                     "new_trainer_name": new_t["name"],
+                    "warnings": warnings,
                 }
             elif tool_name == "set_trainer_availability":
                 tid = int(validated_dict["trainer_id"])
@@ -227,7 +292,101 @@ class ToolExecutor:
                         tool_name=tool_name,
                         error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{tid} not found"),
                     )
-                context_details = {"trainer_name": trainer["name"]}
+                context_details = {
+                    "trainer_name": trainer["name"],
+                    "old_available_from": trainer.get("available_from"),
+                    "old_available_till": trainer.get("available_till"),
+                }
+            elif tool_name == "update_trainers":
+                preview_rows: list[dict[str, str]] = []
+                trainer_names: list[str] = []
+                for entry in validated_dict.get("updates", []):
+                    tid = int(entry["trainer_id"])
+                    tr = await trainer_repo.get_trainer_by_id(conn, tid)
+                    if tr is None:
+                        return ToolExecutionResult(
+                            ok=False,
+                            tool_name=tool_name,
+                            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{tid} not found"),
+                        )
+                    tname = str(tr["name"])
+                    trainer_names.append(tname)
+                    for field_key in (
+                        "available_from",
+                        "available_till",
+                        "skill_set",
+                        "experience_years",
+                        "max_workload",
+                        "name",
+                        "email",
+                    ):
+                        if entry.get(field_key) is not None and str(entry[field_key]) != str(tr.get(field_key)):
+                            preview_rows.append(
+                                {
+                                    "target": tname,
+                                    "field": field_key,
+                                    "old_value": str(tr.get(field_key, "—")),
+                                    "new_value": str(entry[field_key]),
+                                }
+                            )
+                context_details = {"trainer_names": trainer_names, "preview_rows": preview_rows}
+            elif tool_name == "update_cohorts":
+                preview_rows = []
+                cohort_codes: list[str] = []
+                for entry in validated_dict.get("updates", []):
+                    cid = int(entry["cohort_id"])
+                    ch = await cohort_repo.get_cohort_by_id(conn, cid)
+                    if ch is None:
+                        return ToolExecutionResult(
+                            ok=False,
+                            tool_name=tool_name,
+                            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Cohort #{cid} not found"),
+                        )
+                    assert_cohort_write_access(caller, int(ch["coach_user_id"]))
+                    ccode = str(ch["cohort_code"])
+                    cohort_codes.append(ccode)
+                    for field_key in (
+                        "service_line",
+                        "stream",
+                        "required_skill",
+                        "trainee_count",
+                        "start_date",
+                        "end_date",
+                        "location",
+                        "vertical",
+                    ):
+                        if entry.get(field_key) is not None and str(entry[field_key]) != str(ch.get(field_key)):
+                            preview_rows.append(
+                                {
+                                    "target": ccode,
+                                    "field": field_key,
+                                    "old_value": str(ch.get(field_key, "—")),
+                                    "new_value": str(entry[field_key]),
+                                }
+                            )
+                context_details = {"cohort_codes": cohort_codes, "preview_rows": preview_rows}
+            elif tool_name == "delete_trainer":
+                tid = int(validated_dict["trainer_id"])
+                tr = await trainer_repo.get_trainer_by_id(conn, tid)
+                if tr is None:
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{tid} not found"),
+                    )
+                cohorts = await cohort_repo.search_cohorts(conn, caller, limit=50, offset=0)
+                affected = [str(c["cohort_code"]) for c in cohorts if c.get("assigned_trainer_id") == tid]
+                context_details = {"trainer_name": tr["name"], "affected_cohorts": affected}
+            elif tool_name in {"delete_user", "update_user"}:
+                uid = int(validated_dict["user_id"])
+                u = await user_repo.get_user_by_id(conn, uid)
+                if u is None:
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"User #{uid} not found"),
+                    )
+                context_details = {"email": u["email"], "old_role": u["role"]}
 
             proposal = build_hitl_proposal(tool_name, validated_dict, context_details)
             expires_at = datetime.now(UTC) + timedelta(seconds=self._settings.hitl_ttl_seconds)
@@ -264,9 +423,17 @@ class ToolExecutor:
             "tool_name": proposal.tool_name,
             "target_ids": proposal.target_ids,
             "consequence_summary": proposal.consequence_summary,
+            "warnings": proposal.warnings,
+            "preview_rows": proposal.preview_rows,
             "status": "PENDING",
             "expires_at": expires_at.isoformat(),
-            "destructive": tool_name in {"delete_cohort", "change_cohort_status"},
+            "destructive": tool_name in {
+                "delete_cohort",
+                "delete_cohorts",
+                "delete_trainer",
+                "delete_user",
+                "change_cohort_status",
+            },
         }
         return ToolExecutionResult(
             ok=False,

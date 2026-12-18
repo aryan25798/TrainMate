@@ -6,14 +6,19 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from app.auth.models import CallerContext
-from app.db import notification_repo
+from app.auth.models import CallerContext, Role
+from app.db import audit_repo, notification_repo
 from app.mcp_server.schemas import (
+    CreateNotificationInput,
+    DeleteNotificationInput,
     GetAllocationSummaryInput,
     GetDashboardSummaryInput,
     GetUnreadCountInput,
+    ListAuditLogsInput,
     ListNotificationsInput,
     MarkNotificationsReadInput,
+    ToolErrorCode,
+    ToolErrorModel,
     ToolExecutionResult,
 )
 from app.mcp_server.tx_helpers import serialize_row
@@ -95,4 +100,89 @@ async def tool_get_allocation_summary(
         tool_name="get_allocation_summary",
         data=summary,
         cards=[{"type": "allocation_summary", "summary": summary}],
+    )
+
+
+async def tool_create_notification(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: CreateNotificationInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="create_notification",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can create notifications"),
+        )
+    await notification_repo.create_notification(
+        conn,
+        cohort_id=args.cohort_id,
+        receiver_user_id=args.receiver_user_id,
+        notification_type=args.notification_type,
+        message=args.message,
+    )
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="create_notification",
+        data={
+            "created": True,
+            "receiver_user_id": args.receiver_user_id,
+            "cohort_id": args.cohort_id,
+            "notification_type": args.notification_type,
+        },
+    )
+
+
+async def tool_delete_notification(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: DeleteNotificationInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_notification",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can delete notifications"),
+        )
+    deleted = await notification_repo.delete_notification_by_id(conn, args.notification_id)
+    if not deleted:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_notification",
+            error=ToolErrorModel(
+                code=ToolErrorCode.NOT_FOUND, message=f"Notification #{args.notification_id} not found"
+            ),
+        )
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="delete_notification",
+        data={"deleted": True, "notification_id": args.notification_id},
+    )
+
+
+async def tool_list_audit_logs(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: ListAuditLogsInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="list_audit_logs",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can view audit logs"),
+        )
+    items, next_id, has_more = await audit_repo.list_audit_logs(
+        conn,
+        actor_user_id=args.actor_user_id,
+        tool_name=args.tool_name,
+        date_from=args.date_from,
+        date_to=args.date_to,
+        limit=args.limit,
+        before_id=args.before_id,
+    )
+    serialized = [serialize_row(r) for r in items]
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="list_audit_logs",
+        data={"logs": serialized, "next_id": next_id, "has_more": has_more},
     )

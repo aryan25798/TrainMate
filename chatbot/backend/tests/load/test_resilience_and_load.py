@@ -72,16 +72,17 @@ async def test_100_concurrent_chat_requests(
     async def _noop(*args: Any, **kwargs: Any) -> Any:
         return None
 
-    async def _empty(*args: Any, **kwargs: Any) -> list[Any]:
-        return []
+    async def _empty_paginated(*args: Any, **kwargs: Any) -> tuple[list[Any], None, bool]:
+        return [], None, False
 
     monkeypatch.setattr("app.api.routers.agent.rls_transaction", _fake_tx)
     monkeypatch.setattr("app.db.idempotency_repo.acquire_idempotency_key", _acq)
     monkeypatch.setattr("app.db.idempotency_repo.complete_idempotency_key", _noop)
     monkeypatch.setattr("app.db.conversation_repo.get_thread", _noop)
     monkeypatch.setattr("app.db.conversation_repo.ensure_thread", _noop)
-    monkeypatch.setattr("app.db.conversation_repo.list_messages", _empty)
+    monkeypatch.setattr("app.db.conversation_repo.list_messages_paginated", _empty_paginated)
     monkeypatch.setattr("app.db.conversation_repo.append_message", _noop)
+    monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", _noop)
 
     class _FastOrch:
         async def run_turn(self, **kwargs: Any) -> dict[str, Any]:

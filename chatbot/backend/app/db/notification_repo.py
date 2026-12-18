@@ -125,6 +125,55 @@ async def list_notifications_paginated(
     return items, next_id, has_more
 
 
+async def list_all_notifications_paginated(
+    conn: AsyncConnection[dict[str, Any]],
+    *,
+    unread_only: bool = False,
+    limit: int = 20,
+    before_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int | None, bool]:
+    """Admin-only paginated view across all users' notifications."""
+    clauses: list[sql.Composable] = []
+    params: list[Any] = []
+    if unread_only:
+        clauses.append(sql.SQL("n.is_read = false"))
+    if before_id is not None:
+        clauses.append(sql.SQL("n.notification_id < %s"))
+        params.append(before_id)
+    where_sql = sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("")
+    params.append(limit + 1)
+
+    stmt = sql.SQL(
+        """
+        SELECT n.notification_id, n.cohort_id, n.receiver_user_id,
+               n.notification_type, n.message, n.is_read, n.created_date,
+               c.cohort_code, u.name AS receiver_name, u.email AS receiver_email
+        FROM public.notification n
+        LEFT JOIN public.cohort c ON c.cohort_id = n.cohort_id
+        LEFT JOIN public.users u ON u.user_id = n.receiver_user_id
+        {where_clause}
+        ORDER BY n.notification_id DESC
+        LIMIT %s
+        """
+    ).format(where_clause=where_sql)
+    async with conn.cursor() as cur:
+        await cur.execute(stmt, params)
+        rows = [dict(r) for r in await cur.fetchall()]
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_id = int(items[-1]["notification_id"]) if has_more and items else None
+    return items, next_id, has_more
+
+
+async def delete_notification_by_id(conn: AsyncConnection[Any], notification_id: int) -> bool:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "DELETE FROM public.notification WHERE notification_id = %s",
+            (notification_id,),
+        )
+        return cur.rowcount > 0
+
+
 async def mark_notifications_read(
     conn: AsyncConnection[dict[str, Any]],
     user_id: int,

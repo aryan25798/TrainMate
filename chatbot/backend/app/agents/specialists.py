@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -21,18 +22,29 @@ AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "get_cohort",
         "create_cohort",
         "update_cohort",
+        "update_cohorts",
         "change_cohort_status",
+        "override_cohort_status",
         "delete_cohort",
+        "delete_cohorts",
         "run_allocation",
         "explain_allocation",
         "reallocate_cohort",
         "override_trainer",
+        "get_current_date",
+        "calculate_date",
     ),
     "trainer_capacity": (
         "search_trainers",
+        "list_trainers",
         "get_trainer_capacity",
         "check_trainer_eligibility",
+        "create_trainer",
+        "update_trainers",
+        "delete_trainer",
         "set_trainer_availability",
+        "get_current_date",
+        "calculate_date",
     ),
     "email_intake": (
         "list_unprocessed_emails",
@@ -43,8 +55,16 @@ AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "get_unread_count",
         "list_notifications",
         "mark_notifications_read",
+        "create_notification",
+        "delete_notification",
         "get_dashboard_summary",
         "get_allocation_summary",
+        "list_users",
+        "create_user",
+        "update_user",
+        "delete_user",
+        "reset_user_password",
+        "list_audit_logs",
     ),
 }
 
@@ -78,7 +98,7 @@ async def run_specialist(
     request_id = state.get("request_id")
     idempotency_key = state.get("idempotency_key")
     tool_depth = int(state.get("tool_depth", 0))
-    max_tool_depth = int(state.get("max_tool_depth", 6))
+    max_tool_depth = int(state.get("max_tool_depth", 25))
 
     system_prompt = (
         f"{load_prompt(agent_name)}\n\n"
@@ -86,30 +106,25 @@ async def run_specialist(
         f"trainer_id={caller.trainer_id}."
     )
     user_task = state.get("routing_reason") or ""
-    latest_user = ""
-    for m in reversed(state.get("messages", [])):
-        if m.get("role") == "user":
-            latest_user = str(m.get("content", ""))
-            break
-
-    llm_messages: list[LLMMessage] = [
-        LLMMessage(role="system", content=system_prompt),
-        LLMMessage(
-            role="user",
-            content=f"Supervisor assignment: {user_task}\nUser request: {latest_user}",
-        ),
-    ]
+    llm_messages: list[LLMMessage] = [LLMMessage(role="system", content=system_prompt)]
+    for msg in state.get("messages", [])[-12:]:
+        r = str(msg.get("role", "user"))
+        if r in {"user", "assistant"}:
+            llm_messages.append(LLMMessage(role=r, content=str(msg.get("content", ""))))
+    if user_task:
+        llm_messages.append(LLMMessage(role="user", content=f"Supervisor assignment: {user_task}"))
 
     tool_defs = _tool_defs_for_agent(agent_name)
     collected_outputs = list(state.get("specialist_outputs", []))
     collected_events = list(state.get("tool_events", []))
     collected_cards = list(state.get("cards", []))
     pending_hitl = state.get("pending_hitl")
+    seen_calls: set[tuple[str, str]] = set()
 
-    for _step in range(3):
+    for _step in range(12):
         if tool_depth >= max_tool_depth:
             collected_outputs.append(
-                {"agent": agent_name, "error": "Maximum tool call depth reached for this request."}
+                {"agent": agent_name, "error": f"Maximum tool call depth ({max_tool_depth}) reached."}
             )
             break
 
@@ -138,11 +153,31 @@ async def run_specialist(
         llm_messages.append(LLMMessage(role="assistant", content=resp.content, tool_calls=resp.tool_calls))
 
         stop_for_hitl = False
+        duplicate_detected = False
+        step_calls: set[tuple[str, str]] = set()
+        valid_calls: list[Any] = []
         for tc in resp.tool_calls:
             if tool_depth >= max_tool_depth:
                 break
-            tool_depth += 1
-            result = await guarded_tool_call(
+            call_sig = (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
+            if call_sig in seen_calls:
+                collected_outputs.append(
+                    {
+                        "agent": agent_name,
+                        "error": f"Stopped repeated identical call to '{tc.name}' with no new information.",
+                    }
+                )
+                duplicate_detected = True
+                break
+            step_calls.add(call_sig)
+            valid_calls.append(tc)
+
+        all_readonly = all(
+            not (TOOL_REGISTRY.get(tc.name) and TOOL_REGISTRY[tc.name].is_mutating) for tc in valid_calls
+        )
+
+        async def _exec_tc(tc: Any) -> Any:
+            return await guarded_tool_call(
                 mcp_client=mcp_client,
                 caller=caller,
                 tool_name=tc.name,
@@ -152,6 +187,19 @@ async def run_specialist(
                 request_id=request_id,
                 event_cb=event_cb,
             )
+
+        if all_readonly and len(valid_calls) > 1:
+            results = await asyncio.gather(*(_exec_tc(tc) for tc in valid_calls))
+        else:
+            results = []
+            for tc in valid_calls:
+                res = await _exec_tc(tc)
+                results.append(res)
+                if res.error and res.error.code == ToolErrorCode.CONFIRMATION_REQUIRED:
+                    break
+
+        tool_depth += len(results)
+        for tc, result in zip(valid_calls, results, strict=False):
             result_payload = result.model_dump(mode="json")
             collected_events.append(
                 {
@@ -178,7 +226,8 @@ async def run_specialist(
                 stop_for_hitl = True
                 break
 
-        if stop_for_hitl:
+        seen_calls.update(step_calls)
+        if stop_for_hitl or duplicate_detected:
             break
 
     return {

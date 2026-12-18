@@ -191,3 +191,102 @@ async def coach_relevant_trainer_ids(conn: AsyncConnection[Any], coach_user_id: 
         )
         rows = await cur.fetchall()
         return {int(r["assigned_trainer_id"]) for r in rows}
+
+
+async def create_trainer_row(
+    conn: AsyncConnection[Any],
+    *,
+    user_id: int,
+    skill_set: str,
+    experience_years: float,
+    available_from: date,
+    available_till: date,
+    max_workload: int,
+    updated_by: int,
+) -> dict[str, Any]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            INSERT INTO public.trainer (
+                user_id, skill_set, experience_years, available_from, available_till,
+                current_workload, max_workload, updated_date, updated_by, version
+            )
+            VALUES (%s, %s, %s, %s, %s, 0, %s, NOW(), %s, 0)
+            RETURNING *
+            """,
+            (user_id, skill_set.strip(), experience_years, available_from, available_till, max_workload, updated_by),
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return dict(row)
+
+
+async def update_trainer_fields(
+    conn: AsyncConnection[Any],
+    trainer_id: int,
+    *,
+    skill_set: str | None = None,
+    experience_years: float | None = None,
+    available_from: date | None = None,
+    available_till: date | None = None,
+    max_workload: int | None = None,
+    updated_by: int,
+) -> dict[str, Any] | None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE public.trainer
+            SET skill_set = COALESCE(%s, skill_set),
+                experience_years = COALESCE(%s, experience_years),
+                available_from = COALESCE(%s, available_from),
+                available_till = COALESCE(%s, available_till),
+                max_workload = COALESCE(%s, max_workload),
+                updated_date = NOW(),
+                updated_by = %s,
+                version = version + 1
+            WHERE trainer_id = %s
+            RETURNING *
+            """,
+            (
+                skill_set.strip() if skill_set is not None else None,
+                experience_years,
+                available_from,
+                available_till,
+                max_workload,
+                updated_by,
+                trainer_id,
+            ),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def unassign_trainer_cohorts(
+    conn: AsyncConnection[Any],
+    trainer_id: int,
+    *,
+    updated_by: int,
+) -> list[dict[str, Any]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE public.cohort
+            SET assigned_trainer_id = NULL,
+                status = CASE WHEN status IN ('ASSIGNED', 'ACTIVE') THEN 'UNASSIGNED' ELSE status END,
+                allocation_score = NULL,
+                allocation_explanation = 'Trainer deleted - cohort unassigned',
+                updated_date = NOW(),
+                updated_by = %s,
+                version = version + 1
+            WHERE assigned_trainer_id = %s
+            RETURNING cohort_id, cohort_code, coach_user_id, status
+            """,
+            (updated_by, trainer_id),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def delete_trainer_row(conn: AsyncConnection[Any], trainer_id: int) -> bool:
+    async with conn.cursor() as cur:
+        await cur.execute("DELETE FROM public.trainer WHERE trainer_id = %s", (trainer_id,))
+        return cur.rowcount > 0

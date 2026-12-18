@@ -356,7 +356,7 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
     const limitParam = url.searchParams.get('limit');
     threadRequests.push({ cursor, limit: limitParam });
     const startIdx = cursor ? Number(cursor) : 1000;
-    const count = 20;
+    const count = 30;
     const threads = Array.from({ length: count }, (_, i) => {
       const id = startIdx - i;
       return {
@@ -385,7 +385,7 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
     historyRequests.push({ beforeCursor, limit: limitParam });
 
     const endId = beforeCursor ? Number(beforeCursor) - 1 : 1500;
-    const pageCount = 50;
+    const pageCount = 90;
     const startId = Math.max(1, endId - pageCount + 1);
     const messages = Array.from({ length: endId - startId + 1 }, (_, i) => {
       const msgId = startId + i;
@@ -415,11 +415,11 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
   await page.getByLabel('Password', { exact: true }).fill('coach123');
   await page.getByRole('button', { name: 'Sign in' }).click();
 
-  // Verify initial Recent Chats page loaded only 20 items
+  // Verify initial Recent Chats page loaded only 30 items
   await expect(page.getByRole('button', { name: 'Cohort Ops Thread 1000' })).toBeVisible();
   expect(threadRequests.length).toBeGreaterThanOrEqual(1);
-  expect(threadRequests[0]).toEqual({ cursor: null, limit: '20' });
-  expect(await page.locator('.sidebar-thread-link').count()).toBe(20);
+  expect(threadRequests[0]).toEqual({ cursor: null, limit: '30' });
+  expect(await page.locator('.sidebar-thread-link').count()).toBe(30);
 
   // Scroll Recent Chats list to bottom to trigger cursor page 2
   const recentScrollContainer = page.locator('.sidebar-thread-link').first().locator('xpath=../..');
@@ -427,14 +427,14 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
     el.scrollTop = el.scrollHeight;
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
   });
-  await expect(page.getByRole('button', { name: 'Cohort Ops Thread 980' })).toBeVisible();
-  expect(threadRequests.some((r) => r.cursor === '980')).toBe(true);
-  expect(await page.locator('.sidebar-thread-link').count()).toBe(40);
+  await expect(page.getByRole('button', { name: 'Cohort Ops Thread 970' })).toBeVisible();
+  expect(threadRequests.some((r) => r.cursor === '970')).toBe(true);
+  expect(await page.locator('.sidebar-thread-link').count()).toBe(60);
 
-  // Open Thread 1000 -> loads latest 50 messages and virtualizes DOM nodes
+  // Open Thread 1000 -> loads latest page and virtualizes DOM nodes (> 80 messages)
   await page.getByRole('button', { name: 'Cohort Ops Thread 1000' }).click();
   await expect(page.getByText('Operational message #1500 in thread-1000')).toBeVisible();
-  expect(historyRequests[0]).toEqual({ beforeCursor: null, limit: '40' });
+  expect(historyRequests[0]).toEqual({ beforeCursor: null, limit: '30' });
 
   const initialRenderedRows = await page.locator('[data-testid="chat-message-row"]').count();
   expect(initialRenderedRows).toBeLessThan(40);
@@ -445,7 +445,7 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
     el.dispatchEvent(new Event('scroll', { bubbles: true }));
   });
   await expect
-    .poll(() => historyRequests.some((r) => r.beforeCursor === '1451'))
+    .poll(() => historyRequests.some((r) => r.beforeCursor === '1411'))
     .toBe(true);
 
   // Verify scroll position was preserved (not reset to 0 or jumped to bottom)
@@ -455,4 +455,364 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
   }));
   expect(scrollState.top).toBeGreaterThan(0);
   expect(scrollState.top).toBeLessThan(scrollState.max);
+});
+
+test('Admin Console: Users, Audit Log, Cohort Override warnings, and Bulk HITL preview table', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installApiRoutes(page);
+
+  const MOCK_ADMIN_USER = {
+    user_id: 6,
+    email: 'admin01@cognizant.com',
+    name: 'Admin User',
+    role: 'ADMIN',
+    available_roles: ['ADMIN'],
+    coach_id: null,
+    trainer_id: null,
+    permissions: [
+      'allocation:explain',
+      'allocation:override_trainer',
+      'allocation:reallocate',
+      'allocation:run',
+      'audit:read',
+      'cohort:bulk_delete',
+      'cohort:bulk_update',
+      'cohort:create',
+      'cohort:delete',
+      'cohort:override_status',
+      'cohort:read',
+      'cohort:update',
+      'email:send_simulated',
+      'notification:create',
+      'notification:delete',
+      'notification:mark_read',
+      'notification:read',
+      'trainer:bulk_update',
+      'trainer:capacity',
+      'trainer:create',
+      'trainer:delete',
+      'trainer:read',
+      'user:create',
+      'user:delete',
+      'user:read',
+      'user:reset_password',
+      'user:update',
+    ],
+  };
+
+  await page.route('**/api/auth/login', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        access_token: 'e2e-admin-token',
+        token_type: 'Bearer',
+        expires_in: 900,
+        csrf_token: 'e2e-csrf',
+        user: MOCK_ADMIN_USER,
+      }),
+    }),
+  );
+
+  await page.route('**/api/users*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        count: 1,
+        users: [{ user_id: 1, name: 'Amit Sharma', email: 'coach01@cognizant.com', role: 'COACH', version: 0 }],
+      }),
+    }),
+  );
+
+  await page.route('**/api/audit*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        logs: [
+          {
+            audit_id: 1,
+            actor_user_id: 6,
+            actor_name: 'Admin User',
+            actor_role: 'ADMIN',
+            action_type: 'TOOL_MUTATION',
+            tool_name: 'override_trainer',
+            redacted_args: {},
+            result_status: 'OK',
+            result_summary: { ok: true },
+            created_at: new Date().toISOString(),
+          },
+        ],
+        next_id: null,
+        has_more: false,
+      }),
+    }),
+  );
+
+  await page.route('**/api/cohorts', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        count: 1,
+        cohorts: [
+          {
+            cohort_id: 10,
+            cohort_code: 'QEA26OV1',
+            service_line: 'QEA',
+            stream: 'Cloud',
+            required_skill: 'Kubernetes',
+            trainee_count: 25,
+            start_date: '2026-11-01',
+            end_date: '2026-12-15',
+            location: 'Chennai',
+            coach_user_id: 1,
+            assigned_trainer_id: null,
+            status: 'UNASSIGNED',
+            version: 0,
+          },
+        ],
+      }),
+    }),
+  );
+
+  await page.route('**/api/cohorts?*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        count: 1,
+        cohorts: [
+          {
+            cohort_id: 10,
+            cohort_code: 'QEA26OV1',
+            service_line: 'QEA',
+            stream: 'Cloud',
+            required_skill: 'Kubernetes',
+            trainee_count: 25,
+            start_date: '2026-11-01',
+            end_date: '2026-12-15',
+            location: 'Chennai',
+            coach_user_id: 1,
+            assigned_trainer_id: null,
+            status: 'UNASSIGNED',
+            version: 0,
+          },
+        ],
+      }),
+    }),
+  );
+
+  await page.route('**/api/cohorts/10', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        cohort: {
+          cohort_id: 10,
+          cohort_code: 'QEA26OV1',
+          service_line: 'QEA',
+          stream: 'Cloud',
+          required_skill: 'Kubernetes',
+          trainee_count: 25,
+          start_date: '2026-11-01',
+          end_date: '2026-12-15',
+          location: 'Chennai',
+          coach_user_id: 1,
+          assigned_trainer_id: null,
+          status: 'UNASSIGNED',
+          version: 0,
+        },
+      }),
+    }),
+  );
+
+  await page.route('**/api/trainers*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        count: 1,
+        trainers: [
+          {
+            trainer_id: 2,
+            user_id: 3,
+            name: 'Priya Nair',
+            email: 'priya@cognizant.com',
+            skill_set: 'Python',
+            experience_years: 6,
+            available_from: '2026-01-01',
+            available_till: '2026-10-31',
+            current_workload: 5,
+            max_workload: 5,
+          },
+        ],
+      }),
+    }),
+  );
+
+  await page.route('**/api/cohorts/10/override-trainer', async (route) =>
+    route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'CONFIRMATION_REQUIRED',
+        hitl_request: {
+          hitl_id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+          thread_id: 'admin-console',
+          action_name: 'Override Trainer',
+          tool_name: 'override_trainer',
+          target_ids: ['cohort:10', 'trainer:2'],
+          consequence_summary: 'Override trainer on cohort QEA26OV1 to Priya Nair (ADMIN_OVERRIDE).',
+          warnings: ['No required skill matches', 'Workload at capacity (5 of 5)'],
+          status: 'PENDING',
+          expires_at: new Date(Date.now() + 600_000).toISOString(),
+        },
+      }),
+    }),
+  );
+
+  await page.goto('/');
+  await page.getByLabel('Email or Login ID').fill('admin01@cognizant.com');
+  await page.getByLabel('Password', { exact: true }).fill('admin123');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  const sidebar = page.getByLabel('Sidebar navigation');
+  await sidebar.getByRole('link', { name: 'Users' }).click();
+  await expect(page.getByRole('heading', { name: 'Users' })).toBeVisible();
+  await expect(page.getByText('coach01@cognizant.com')).toBeVisible();
+
+  await sidebar.getByRole('link', { name: 'Audit Log' }).click();
+  await expect(page.getByRole('heading', { name: 'Audit Log' })).toBeVisible();
+  await expect(page.getByText('override_trainer')).toBeVisible();
+
+  await sidebar.getByRole('link', { name: 'Cohorts' }).click();
+  await expect(page.getByRole('link', { name: 'QEA26OV1' })).toBeVisible();
+  await page.getByRole('link', { name: 'QEA26OV1' }).click();
+  await expect(page.getByRole('heading', { name: 'QEA26OV1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Assign Trainer (Override)' }).click();
+  await page
+    .getByRole('dialog', { name: 'Assign trainer override' })
+    .getByRole('combobox')
+    .selectOption('2');
+  await page.getByLabel('Written Reason (required)').fill('Executive exception');
+  await page.getByRole('button', { name: 'Preview Override' }).click();
+
+  await expect(page.getByText('No required skill matches')).toBeVisible();
+  await expect(page.getByText('Workload at capacity (5 of 5)')).toBeVisible();
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByText(/Confirmation recorded: EXECUTED/)).toBeVisible();
+});
+
+test('New-chat skips stale history fetch and rapid chat-switching is race-free', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installApiRoutes(page);
+
+  const historyRequests: string[] = [];
+
+  await page.route('**/api/agent/threads*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        threads: [
+          {
+            thread_id: 't-slow',
+            title: 'Slow Thread',
+            active_role: 'COACH',
+            updated_at: '2026-12-18T10:00:00Z',
+          },
+          {
+            thread_id: 't-fast',
+            title: 'Fast Thread',
+            active_role: 'COACH',
+            updated_at: '2026-12-18T09:59:00Z',
+          },
+        ],
+        next_cursor: null,
+        has_more: false,
+      }),
+    }),
+  );
+
+  await page.route('**/api/agent/history*', async (route) => {
+    const url = new URL(route.request().url());
+    const tid = url.searchParams.get('thread_id') ?? '';
+    historyRequests.push(tid);
+    if (tid === 't-slow') {
+      await new Promise((r) => setTimeout(r, 350));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          thread_id: 't-slow',
+          messages: [
+            {
+              message_id: 1,
+              role: 'assistant',
+              content: 'Slow thread message',
+              tool_events: [],
+              cards: [],
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        }),
+      });
+    }
+    if (tid === 't-fast') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          thread_id: 't-fast',
+          messages: [
+            {
+              message_id: 2,
+              role: 'assistant',
+              content: 'Fast thread message',
+              tool_events: [],
+              cards: [],
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ thread_id: tid, messages: [], next_cursor: null, has_more: false }),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
+  await page.getByLabel('Password', { exact: true }).fill('coach123');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Hello! Welcome to TrainMate.' })).toBeVisible();
+
+  // Clicking + New Chat must not fire /api/agent/history on the fresh local UUID
+  const countBeforeNew = historyRequests.length;
+  await page.getByRole('button', { name: 'New Chat' }).first().click();
+  await page.waitForTimeout(100);
+  expect(historyRequests.length).toBe(countBeforeNew);
+
+  // Sending first message in new chat renders cleanly and adds thread to sidebar
+  await page.getByLabel('Message', { exact: true }).fill('Show active cohorts');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Completed 1 operation')).toBeVisible();
+  await expect(page.getByText('Show active cohorts').first()).toBeVisible();
+
+  // Rapidly switch from slow thread to fast thread: fast thread must win without being overwritten
+  await page.getByRole('button', { name: 'Slow Thread' }).click();
+  await page.getByRole('button', { name: 'Fast Thread' }).click();
+  await expect(page.getByText('Fast thread message')).toBeVisible();
+  await page.waitForTimeout(450);
+  await expect(page.getByText('Fast thread message')).toBeVisible();
+  await expect(page.getByText('Slow thread message')).toHaveCount(0);
 });

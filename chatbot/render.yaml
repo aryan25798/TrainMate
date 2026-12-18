@@ -6,7 +6,8 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     plan: free
-    healthCheckPath: /health
+    region: singapore
+    healthCheckPath: /ready
     autoDeploy: true
     envVars:
       - key: APP_ENV

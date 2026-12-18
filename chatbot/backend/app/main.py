@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,7 +26,7 @@ from app.api.middleware import (
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
 )
-from app.api.routers import agent, auth, emails, health, metrics, notifications, resources
+from app.api.routers import admin, agent, auth, emails, health, metrics, notifications, resources
 from app.config import Settings, get_settings
 from app.db.pool import DatabaseManager
 from app.db.reconciliation import check_trainer_workload_reconciliation
@@ -34,6 +35,7 @@ from app.llm.router import LLMRouter
 from app.mcp_server.client import MCPToolClient
 from app.mcp_server.executor import ToolExecutor
 from app.observability.logging import configure_logging, get_logger
+from app.observability.metrics import EVENT_LOOP_LAG_SECONDS
 from app.observability.tracing import configure_tracing
 
 logger = get_logger(__name__)
@@ -48,10 +50,24 @@ async def _reconciliation_loop(app: FastAPI, settings: Settings) -> None:
         try:
             async with rls_transaction(db.app_pool, None, set_chatbot_role=False) as conn:
                 await check_trainer_workload_reconciliation(conn)
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT chatbot.prune_old_checkpoints(%s)", (settings.checkpoint_keep_per_thread,)
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.warning("Scheduled workload reconciliation check failed")
+            logger.warning("Scheduled workload reconciliation / checkpoint prune failed")
+
+
+async def _event_loop_lag_monitor() -> None:
+    loop = asyncio.get_running_loop()
+    interval = 2.0
+    while True:
+        expected = loop.time() + interval
+        await asyncio.sleep(interval)
+        lag = max(0.0, loop.time() - expected)
+        EVENT_LOOP_LAG_SECONDS.set(lag)
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
@@ -60,6 +76,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        t_boot = time.perf_counter()
+        app.state.ready = False
         db = DatabaseManager(settings)
         await db.open()
         llm_router = LLMRouter.from_settings(settings)
@@ -75,17 +93,27 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.mcp_client = mcp_client
         app.state.orchestrator = orchestrator
         app.state.email_sync = email_sync
+        app.state.cold_start_ms = round((time.perf_counter() - t_boot) * 1000.0, 2)
+        app.state.ready = True
 
         recon_task: asyncio.Task[None] | None = None
+        lag_task: asyncio.Task[None] | None = None
         if settings.app_env != "test":
             recon_task = asyncio.create_task(_reconciliation_loop(app, settings))
+            lag_task = asyncio.create_task(_event_loop_lag_monitor())
 
-        logger.info("TrainMate Chatbot backend started", extra={"extra_data": {"env": settings.app_env}})
+        logger.info(
+            "TrainMate Chatbot backend started",
+            extra={"extra_data": {"env": settings.app_env, "cold_start_ms": app.state.cold_start_ms}},
+        )
         try:
             yield
         finally:
+            app.state.ready = False
             if recon_task is not None:
                 recon_task.cancel()
+            if lag_task is not None:
+                lag_task.cancel()
             await db.close()
             logger.info("TrainMate Chatbot backend stopped")
 
@@ -123,6 +151,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         api_group.include_router(notifications.router)
         api_group.include_router(emails.router)
         api_group.include_router(resources.router)
+        api_group.include_router(admin.router)
         app.include_router(api_group)
 
     static_dir = Path(os.environ.get("FRONTEND_DIST_DIR", "/app/static")).resolve()

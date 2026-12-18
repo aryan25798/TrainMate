@@ -98,10 +98,43 @@ class ChangeCohortStatusInput(BaseModel):
     status: str = Field(min_length=1, max_length=30)
 
 
+class OverrideCohortStatusInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cohort_id: int = Field(gt=0)
+    status: Literal["PENDING", "PROCESSING", "ASSIGNED", "UNASSIGNED", "ACTIVE", "COMPLETED", "CANCELLED"]
+    reason: str = Field(min_length=3, max_length=500)
+    trainer_id: int | None = Field(default=None, gt=0)
+    expected_version: int | None = Field(default=None, ge=0)
+
+
+class CohortBulkUpdateEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cohort_id: int = Field(gt=0)
+    expected_version: int | None = Field(default=None, ge=0)
+    service_line: str | None = Field(default=None, min_length=1, max_length=100)
+    stream: str | None = Field(default=None, min_length=1, max_length=100)
+    required_skill: str | None = Field(default=None, min_length=1, max_length=300)
+    trainee_count: int | None = Field(default=None, ge=1, le=1000)
+    start_date: date | None = None
+    end_date: date | None = None
+    location: str | None = Field(default=None, min_length=1, max_length=100)
+    vertical: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class UpdateCohortsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    updates: list[CohortBulkUpdateEntry] = Field(min_length=1, max_length=25)
+
+
 class DeleteCohortInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     cohort_id: int = Field(gt=0)
     expected_version: int | None = Field(default=None, ge=0)
+
+
+class DeleteCohortsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cohort_ids: list[int] = Field(min_length=1, max_length=25)
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +174,15 @@ class SearchTrainersInput(BaseModel):
     offset: int = Field(default=0, ge=0, le=1000)
 
 
+class ListTrainersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, max_length=120)
+    skill: str | None = Field(default=None, max_length=100)
+    only_available: bool = False
+    limit: int = Field(default=50, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
+
+
 class GetTrainerCapacityInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     trainer_id: int | None = Field(default=None, gt=0)
@@ -158,6 +200,84 @@ class SetTrainerAvailabilityInput(BaseModel):
     available: bool
     available_from: date | None = None
     available_till: date | None = None
+
+
+class CreateTrainerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=6, max_length=255)
+    skill_set: str = Field(min_length=1, max_length=500)
+    experience_years: float = Field(default=0.0, ge=0.0, le=60.0)
+    available_from: date
+    available_till: date
+    max_workload: int = Field(default=5, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> CreateTrainerInput:
+        if self.available_till < self.available_from:
+            raise ValueError("available_till cannot be before available_from")
+        return self
+
+
+class TrainerBulkUpdateEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trainer_id: int = Field(gt=0)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    email: str | None = Field(default=None, min_length=3, max_length=150)
+    skill_set: str | None = Field(default=None, min_length=1, max_length=500)
+    experience_years: float | None = Field(default=None, ge=0.0, le=60.0)
+    available_from: date | None = None
+    available_till: date | None = None
+    max_workload: int | None = Field(default=None, ge=1, le=50)
+
+
+class UpdateTrainersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    updates: list[TrainerBulkUpdateEntry] = Field(min_length=1, max_length=25)
+
+
+class DeleteTrainerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trainer_id: int = Field(gt=0)
+
+
+# ---------------------------------------------------------------------------
+# User tool schemas (ADMIN only)
+# ---------------------------------------------------------------------------
+class ListUsersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, max_length=120)
+    role: Literal["ADMIN", "COACH", "TRAINER"] | None = None
+    limit: int = Field(default=30, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
+
+
+class CreateUserInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(min_length=3, max_length=150)
+    password: str = Field(min_length=6, max_length=255)
+    role: Literal["ADMIN", "COACH", "TRAINER"]
+
+
+class UpdateUserInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: int = Field(gt=0)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    email: str | None = Field(default=None, min_length=3, max_length=150)
+    role: Literal["ADMIN", "COACH", "TRAINER"] | None = None
+
+
+class DeleteUserInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: int = Field(gt=0)
+
+
+class ResetUserPasswordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: int = Field(gt=0)
+    new_password: str = Field(min_length=6, max_length=255)
 
 
 # ---------------------------------------------------------------------------
@@ -216,3 +336,38 @@ class GetDashboardSummaryInput(BaseModel):
 
 class GetAllocationSummaryInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class CreateNotificationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    receiver_user_id: int = Field(gt=0)
+    cohort_id: int | None = Field(default=None, gt=0)
+    notification_type: str = Field(min_length=2, max_length=50)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class DeleteNotificationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    notification_id: int = Field(gt=0)
+
+
+class ListAuditLogsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor_user_id: int | None = Field(default=None, gt=0)
+    tool_name: str | None = Field(default=None, max_length=100)
+    date_from: str | None = Field(default=None, max_length=40)
+    date_to: str | None = Field(default=None, max_length=40)
+    limit: int = Field(default=30, ge=1, le=50)
+    before_id: int | None = Field(default=None, gt=0)
+
+
+class GetCurrentDateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CalculateDateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    base_date: date
+    days: int = Field(default=0, ge=-36500, le=36500)
+    months: int = Field(default=0, ge=-1200, le=1200)
+    years: int = Field(default=0, ge=-100, le=100)

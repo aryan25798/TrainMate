@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from app.auth.models import CallerContext
-from app.observability.metrics import DB_RETRIES_TOTAL
+from app.observability.metrics import DB_POOL_WAIT_SECONDS, DB_RETRIES_TOTAL
+from app.observability.perf import ctx_perf
 from app.observability.tracing import traced_span
 
 TRANSIENT_SQLSTATES = frozenset({"40001", "40P01", "55P03", "57P01", "08006", "08003"})
@@ -29,22 +31,39 @@ class OptimisticConflictError(Exception):
         self.fresh_record = fresh_record
 
 
+_ROLE_BY_ACCESS: dict[str, str] = {
+    "read": "chatbot_read",
+    "write": "chatbot_write",
+    "auth": "chatbot_auth",
+    "service": "chatbot_service",
+}
+
+
 @asynccontextmanager
 async def rls_transaction(
     pool: AsyncConnectionPool[AsyncConnection[dict[str, Any]]],
     caller: CallerContext | None,
     *,
     set_chatbot_role: bool = True,
+    access: Literal["read", "write", "auth", "service"] = "service",
 ) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
     """Open a single transaction, bind SET LOCAL RLS session settings, and commit/rollback cleanly.
 
     Because PostgreSQL SET LOCAL lasts strictly until transaction end, settings never leak
     across pooled connections.
     """
+    pg_role = _ROLE_BY_ACCESS[access]
+    perf = ctx_perf.get()
+    t_pool = time.perf_counter()
     async with pool.connection() as conn, conn.transaction():
+        pool_wait_s = time.perf_counter() - t_pool
+        DB_POOL_WAIT_SECONDS.observe(pool_wait_s)
+        if perf is not None:
+            perf.record_pool_wait(pool_wait_s * 1000.0)
+        t_sql = time.perf_counter()
         async with conn.cursor() as cur:
             if set_chatbot_role:
-                await cur.execute("SET LOCAL ROLE chatbot_service")
+                await cur.execute(f"SET LOCAL ROLE {pg_role}")
             if caller is not None:
                 await cur.execute(
                     "SELECT set_config('app.current_user_id', %s, true), "
@@ -62,6 +81,8 @@ async def rls_transaction(
                     "set_config('app.current_role', '', true), "
                     "set_config('app.current_trainer_id', '', true)"
                 )
+        if perf is not None:
+            perf.record_sql((time.perf_counter() - t_sql) * 1000.0, count=2 if set_chatbot_role else 1)
         yield conn
 
 

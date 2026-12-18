@@ -1,4 +1,4 @@
-"""Deterministic RBAC permission matrix and ownership rules (Section 6.2)."""
+"""Deterministic RBAC permission matrix, unified permission map, and ownership rules (Section 6.2 & 6.4)."""
 
 from __future__ import annotations
 
@@ -15,36 +15,113 @@ class AuthorizationError(Exception):
         self.message = message
 
 
-# Tool-level role allowlist matching Section 6.2 exactly
-TOOL_ROLE_MATRIX: dict[str, frozenset[Role]] = {
+# Single source of truth: every MCP tool maps to one canonical permission name.
+TOOL_PERMISSIONS: dict[str, str] = {
     # Cohort tools
-    "search_cohorts": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "get_cohort": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "create_cohort": frozenset({Role.ADMIN, Role.COACH}),
-    "update_cohort": frozenset({Role.ADMIN, Role.COACH}),
-    "change_cohort_status": frozenset({Role.ADMIN, Role.COACH}),
-    "delete_cohort": frozenset({Role.ADMIN}),
+    "search_cohorts": "cohort:read",
+    "get_cohort": "cohort:read",
+    "create_cohort": "cohort:create",
+    "update_cohort": "cohort:update",
+    "update_cohorts": "cohort:bulk_update",
+    "change_cohort_status": "cohort:change_status",
+    "override_cohort_status": "cohort:override_status",
+    "delete_cohort": "cohort:delete",
+    "delete_cohorts": "cohort:bulk_delete",
     # Allocation tools
-    "run_allocation": frozenset({Role.ADMIN, Role.COACH}),
-    "explain_allocation": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "reallocate_cohort": frozenset({Role.ADMIN, Role.COACH}),
-    "override_trainer": frozenset({Role.ADMIN}),
+    "run_allocation": "allocation:run",
+    "explain_allocation": "allocation:explain",
+    "reallocate_cohort": "allocation:reallocate",
+    "override_trainer": "allocation:override_trainer",
     # Trainer tools
-    "search_trainers": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "get_trainer_capacity": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "check_trainer_eligibility": frozenset({Role.ADMIN, Role.COACH}),
-    "set_trainer_availability": frozenset({Role.ADMIN}),
+    "search_trainers": "trainer:read",
+    "list_trainers": "trainer:read",
+    "get_trainer_capacity": "trainer:capacity",
+    "check_trainer_eligibility": "trainer:eligibility",
+    "create_trainer": "trainer:create",
+    "update_trainers": "trainer:bulk_update",
+    "delete_trainer": "trainer:delete",
+    "set_trainer_availability": "trainer:availability",
+    # User tools
+    "list_users": "user:read",
+    "create_user": "user:create",
+    "update_user": "user:update",
+    "delete_user": "user:delete",
+    "reset_user_password": "user:reset_password",
     # Email intake tools
-    "list_unprocessed_emails": frozenset({Role.COACH}),
-    "check_duplicate_cohort": frozenset({Role.COACH, Role.ADMIN}),
-    "record_sync_outcome": frozenset({Role.COACH}),
-    "send_simulated_email": frozenset({Role.ADMIN}),
-    # Notifications and reports
-    "get_unread_count": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "list_notifications": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "mark_notifications_read": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "get_dashboard_summary": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
-    "get_allocation_summary": frozenset({Role.ADMIN, Role.COACH, Role.TRAINER}),
+    "list_unprocessed_emails": "email:list_unprocessed",
+    "check_duplicate_cohort": "email:check_duplicate",
+    "record_sync_outcome": "email:record_sync",
+    "send_simulated_email": "email:send_simulated",
+    # Notifications, audit & reporting
+    "get_unread_count": "notification:read",
+    "list_notifications": "notification:read",
+    "mark_notifications_read": "notification:mark_read",
+    "create_notification": "notification:create",
+    "delete_notification": "notification:delete",
+    "get_dashboard_summary": "report:dashboard",
+    "get_allocation_summary": "report:allocation",
+    "list_audit_logs": "audit:read",
+    # Utility tools
+    "get_current_date": "utility:date",
+    "calculate_date": "utility:date",
+}
+
+# Email inbox sync is strictly Coach-only per Section 6.2
+COACH_ONLY_TOOLS: frozenset[str] = frozenset({"list_unprocessed_emails", "record_sync_outcome"})
+_COACH_ONLY_PERMISSIONS: frozenset[str] = frozenset(
+    {"email:list_unprocessed", "email:record_sync", "email:sync"}
+)
+
+# All permissions derived from TOOL_PERMISSIONS plus REST-only permissions
+ALL_PERMISSIONS: frozenset[str] = frozenset(TOOL_PERMISSIONS.values()) | frozenset(
+    {"email:sync"}
+)
+
+ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
+    Role.ADMIN: ALL_PERMISSIONS - _COACH_ONLY_PERMISSIONS,
+    Role.COACH: frozenset(
+        {
+            "cohort:read",
+            "cohort:create",
+            "cohort:update",
+            "cohort:bulk_update",
+            "cohort:change_status",
+            "allocation:run",
+            "allocation:explain",
+            "allocation:reallocate",
+            "trainer:read",
+            "trainer:capacity",
+            "trainer:eligibility",
+            "email:list_unprocessed",
+            "email:check_duplicate",
+            "email:record_sync",
+            "email:sync",
+            "notification:read",
+            "notification:mark_read",
+            "report:dashboard",
+            "report:allocation",
+            "utility:date",
+        }
+    ),
+    Role.TRAINER: frozenset(
+        {
+            "cohort:read",
+            "allocation:explain",
+            "trainer:read",
+            "trainer:capacity",
+            "notification:read",
+            "notification:mark_read",
+            "report:dashboard",
+            "report:allocation",
+            "utility:date",
+        }
+    ),
+}
+
+# Derived tool-to-role matrix (kept for compatibility and explicit inspection)
+TOOL_ROLE_MATRIX: dict[str, frozenset[Role]] = {
+    tool_name: frozenset(role for role, perms in ROLE_PERMISSIONS.items() if perm in perms)
+    for tool_name, perm in TOOL_PERMISSIONS.items()
 }
 
 
@@ -54,12 +131,28 @@ class PolicyDecision:
     reason: str
 
 
+def get_permissions_for_role(role: Role) -> list[str]:
+    """Return sorted canonical permission names granted to role."""
+    return sorted(ROLE_PERMISSIONS.get(role, frozenset()))
+
+
+def has_permission(caller: CallerContext, permission: str) -> bool:
+    """Return True if caller's active verified role holds the given permission."""
+    return permission in ROLE_PERMISSIONS.get(caller.role, frozenset())
+
+
+def assert_permission(caller: CallerContext, permission: str) -> None:
+    """Raise AuthorizationError if caller lacks the required permission."""
+    if not has_permission(caller, permission):
+        raise AuthorizationError(f"Role {caller.role.value} lacks permission '{permission}'")
+
+
 def check_tool_role(caller: CallerContext, tool_name: str) -> PolicyDecision:
     """Verify caller's verified JWT role is permitted to invoke tool_name."""
-    allowed_roles = TOOL_ROLE_MATRIX.get(tool_name)
-    if allowed_roles is None:
+    permission = TOOL_PERMISSIONS.get(tool_name)
+    if permission is None:
         return PolicyDecision(False, f"Unknown or unregistered tool '{tool_name}'")
-    if caller.role not in allowed_roles:
+    if not has_permission(caller, permission):
         return PolicyDecision(
             False,
             f"Role {caller.role.value} is not authorized to perform '{tool_name}'",

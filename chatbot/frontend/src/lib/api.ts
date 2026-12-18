@@ -1,8 +1,11 @@
 import type {
+  AdminUserItem,
+  AuditLogItem,
   AuthSession,
   CoachEmailItem,
   CohortRecord,
   EmailSyncOutcome,
+  HITLRequest,
   HistoryMessage,
   NotificationItem,
   Role,
@@ -14,11 +17,13 @@ import type {
 export class ApiClientError extends Error {
   status: number;
   code: string;
+  requestId?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, requestId?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.requestId = requestId;
   }
 }
 
@@ -47,16 +52,58 @@ function getCookie(name: string): string | null {
 }
 
 async function parseError(res: Response): Promise<ApiClientError> {
+  const headerReqId = res.headers.get('x-request-id') ?? undefined;
   try {
-    const body = (await res.json()) as { code?: string; message?: string };
+    const body = (await res.json()) as { code?: string; message?: string; request_id?: string };
     return new ApiClientError(
       res.status,
       body.code ?? `http_${res.status}`,
       body.message ?? `Request failed (${res.status})`,
+      body.request_id ?? headerReqId,
     );
   } catch {
-    return new ApiClientError(res.status, `http_${res.status}`, `Request failed (${res.status})`);
+    return new ApiClientError(
+      res.status,
+      `http_${res.status}`,
+      `Request failed (${res.status})`,
+      headerReqId,
+    );
   }
+}
+
+function mergeAbortSignals(
+  signalA?: AbortSignal | null,
+  signalB?: AbortSignal | null,
+): AbortSignal | undefined {
+  if (!signalA) return signalB ?? undefined;
+  if (!signalB) return signalA;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signalA.aborted || signalB.aborted) {
+    controller.abort();
+    return controller.signal;
+  }
+  signalA.addEventListener('abort', onAbort, { once: true });
+  signalB.addEventListener('abort', onAbort, { once: true });
+  return controller.signal;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export async function refreshSessionRequest(): Promise<AuthSession | null> {
@@ -83,31 +130,61 @@ export async function refreshSessionRequest(): Promise<AuthSession | null> {
 
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {},
+  init: RequestInit & { timeoutMs?: number } = {},
   retryAuth = true,
+  retryTransient = true,
 ): Promise<T> {
   const usedToken = memoryAccessToken;
-  const headers = new Headers(init.headers);
+  const { timeoutMs = 10000, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers);
   if (usedToken) {
     headers.set('Authorization', `Bearer ${usedToken}`);
   }
-  if (init.body && !headers.has('Content-Type')) {
+  if (fetchInit.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(path, {
-    ...init,
-    credentials: 'include',
-    headers,
-  });
+  const method = (fetchInit.method ?? 'GET').toUpperCase();
+  const isSafeGet = method === 'GET' || method === 'HEAD';
+  const timeoutCtrl = new AbortController();
+  const timeoutId = window.setTimeout(() => timeoutCtrl.abort(), timeoutMs);
+  const combinedSignal = mergeAbortSignals(fetchInit.signal, timeoutCtrl.signal);
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...fetchInit,
+      signal: combinedSignal,
+      credentials: 'include',
+      headers,
+    });
+  } catch (err) {
+    window.clearTimeout(timeoutId);
+    if (isSafeGet && retryTransient && !fetchInit.signal?.aborted) {
+      await sleepWithAbort(400, fetchInit.signal ?? undefined);
+      return apiFetch<T>(path, init, retryAuth, false);
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
+  if (
+    isSafeGet &&
+    retryTransient &&
+    (res.status === 502 || res.status === 503 || res.status === 504)
+  ) {
+    await sleepWithAbort(500, fetchInit.signal ?? undefined);
+    return apiFetch<T>(path, init, retryAuth, false);
+  }
 
   if (res.status === 401 && retryAuth) {
     if (memoryAccessToken && memoryAccessToken !== usedToken) {
-      return apiFetch<T>(path, init, false);
+      return apiFetch<T>(path, init, false, retryTransient);
     }
     const refreshed = await refreshSessionRequest();
     if (refreshed) {
-      return apiFetch<T>(path, init, false);
+      return apiFetch<T>(path, init, false, retryTransient);
     }
     setMemoryTokens(null, null);
     onSessionExpiredCallback?.();
@@ -160,27 +237,60 @@ export async function switchRoleRequest(role: Role): Promise<AuthSession> {
 }
 
 export async function streamChatTurn(
-  params: { threadId: string; message: string; idempotencyKey: string; signal?: AbortSignal },
+  params: {
+    threadId: string;
+    message: string;
+    idempotencyKey: string;
+    signal?: AbortSignal;
+    onStatus?: (status: 'waking' | 'connected') => void;
+  },
   onEvent: (eventName: string, data: Record<string, unknown>) => void,
   retryAuth = true,
 ): Promise<void> {
-  const usedToken = memoryAccessToken;
-  const res = await fetch('/api/agent/chat', {
-    method: 'POST',
-    credentials: 'include',
-    signal: params.signal,
-    headers: {
-      'Content-Type': 'application/json',
-      'Idempotency-Key': params.idempotencyKey,
-      ...(usedToken ? { Authorization: `Bearer ${usedToken}` } : {}),
-    },
-    body: JSON.stringify({ thread_id: params.threadId, message: params.message }),
-  });
+  const deadline = Date.now() + 60_000;
+  let backoffMs = 1000;
+  let res: Response | null = null;
+
+  while (true) {
+    const usedToken = memoryAccessToken;
+    try {
+      res = await fetch('/api/agent/chat', {
+        method: 'POST',
+        credentials: 'include',
+        signal: params.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': params.idempotencyKey,
+          ...(usedToken ? { Authorization: `Bearer ${usedToken}` } : {}),
+        },
+        body: JSON.stringify({ thread_id: params.threadId, message: params.message }),
+      });
+    } catch (err) {
+      if (params.signal?.aborted || Date.now() >= deadline) {
+        throw err;
+      }
+      params.onStatus?.('waking');
+      await sleepWithAbort(
+        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+        params.signal,
+      );
+      backoffMs = Math.min(backoffMs * 2, 8000);
+      continue;
+    }
+
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && Date.now() < deadline) {
+      params.onStatus?.('waking');
+      await sleepWithAbort(
+        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+        params.signal,
+      );
+      backoffMs = Math.min(backoffMs * 2, 8000);
+      continue;
+    }
+    break;
+  }
 
   if (res.status === 401 && retryAuth) {
-    if (memoryAccessToken && memoryAccessToken !== usedToken) {
-      return streamChatTurn(params, onEvent, false);
-    }
     const refreshed = await refreshSessionRequest();
     if (refreshed) {
       return streamChatTurn(params, onEvent, false);
@@ -193,6 +303,7 @@ export async function streamChatTurn(
     throw await parseError(res);
   }
 
+  params.onStatus?.('connected');
   const reader = res.body?.getReader();
   if (!reader) {
     throw new ApiClientError(500, 'stream_unavailable', 'Response stream unavailable');
@@ -215,6 +326,9 @@ export async function streamChatTurn(
       let eventName = 'message';
       const dataLines: string[] = [];
       for (const line of rawBlock.split('\n')) {
+        if (line.startsWith(':')) {
+          continue;
+        }
         if (line.startsWith('event:')) {
           eventName = line.slice(6).trim();
         } else if (line.startsWith('data:')) {
@@ -224,6 +338,9 @@ export async function streamChatTurn(
       if (dataLines.length > 0) {
         try {
           const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+          if (eventName === 'started') {
+            params.onStatus?.('connected');
+          }
           onEvent(eventName, parsed);
         } catch {
           // ignore malformed chunk
@@ -237,7 +354,13 @@ export async function confirmHitlRequest(body: {
   hitl_id: string;
   thread_id: string;
   decision: 'APPROVE' | 'REJECT';
-}): Promise<{ hitl_id: string; status: string; idempotent_replay: boolean; result: unknown }> {
+}): Promise<{
+  hitl_id: string;
+  status: string;
+  idempotent_replay: boolean;
+  confirmation_message?: string;
+  result: unknown;
+}> {
   return apiFetch('/api/agent/confirm', {
     method: 'POST',
     body: JSON.stringify(body),
@@ -398,4 +521,165 @@ export interface InsightsSummary {
 
 export async function fetchInsightsSummary(signal?: AbortSignal): Promise<InsightsSummary> {
   return apiFetch('/api/insights/summary', { signal });
+}
+
+export interface HitlOrResultResponse {
+  status?: string;
+  hitl_request?: HITLRequest;
+  [key: string]: unknown;
+}
+
+export async function createCohort(body: {
+  cohort_code: string;
+  service_line: string;
+  stream: string;
+  required_skill: string;
+  trainee_count: number;
+  start_date: string;
+  end_date: string;
+  location: string;
+  vertical?: string;
+}): Promise<{ cohort: CohortRecord }> {
+  return apiFetch('/api/cohorts', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function updateCohort(
+  cohortId: number,
+  body: Record<string, unknown>,
+): Promise<{ cohort: CohortRecord; reallocated?: boolean }> {
+  return apiFetch(`/api/cohorts/${cohortId}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export async function deleteCohort(
+  cohortId: number,
+  expectedVersion?: number,
+): Promise<HitlOrResultResponse> {
+  const qs = expectedVersion !== undefined ? `?expected_version=${expectedVersion}` : '';
+  return apiFetch(`/api/cohorts/${cohortId}${qs}`, { method: 'DELETE' });
+}
+
+export async function updateCohortStatus(
+  cohortId: number,
+  body: { status: string; reason?: string; trainer_id?: number; expected_version?: number },
+): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/cohorts/${cohortId}/status`, { method: 'PUT', body: JSON.stringify(body) });
+}
+
+export async function overrideCohortTrainer(
+  cohortId: number,
+  body: { trainer_id: number; reason: string },
+): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/cohorts/${cohortId}/override-trainer`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function allocateCohort(cohortId: number): Promise<{ cohort: CohortRecord }> {
+  return apiFetch(`/api/cohorts/${cohortId}/allocate`, { method: 'POST' });
+}
+
+export async function reallocateCohort(cohortId: number): Promise<{ cohort: CohortRecord }> {
+  return apiFetch(`/api/cohorts/${cohortId}/reallocate`, { method: 'POST' });
+}
+
+export async function createTrainer(body: {
+  name: string;
+  email: string;
+  password: string;
+  skill_set: string;
+  experience_years: number;
+  available_from: string;
+  available_till: string;
+  max_workload: number;
+}): Promise<{ trainer: TrainerRecord }> {
+  return apiFetch('/api/trainers', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function updateTrainer(
+  trainerId: number,
+  body: Record<string, unknown>,
+): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/trainers/${trainerId}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export async function deleteTrainer(trainerId: number): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/trainers/${trainerId}`, { method: 'DELETE' });
+}
+
+export async function fetchUsers(opts?: {
+  query?: string;
+  role?: Role | '';
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<{ count: number; users: AdminUserItem[] }> {
+  const params = new URLSearchParams();
+  if (opts?.query?.trim()) params.set('query', opts.query.trim());
+  if (opts?.role) params.set('role', opts.role);
+  params.set('limit', String(opts?.limit ?? 30));
+  params.set('offset', String(opts?.offset ?? 0));
+  return apiFetch(`/api/users?${params.toString()}`, { signal: opts?.signal });
+}
+
+export async function createUser(body: {
+  name: string;
+  email: string;
+  password: string;
+  role: Role;
+}): Promise<{ user: AdminUserItem }> {
+  return apiFetch('/api/users', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function updateUser(
+  userId: number,
+  body: { name?: string; email?: string; role?: Role },
+): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/users/${userId}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+export async function deleteUser(userId: number): Promise<HitlOrResultResponse> {
+  return apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
+}
+
+export async function resetUserPassword(
+  userId: number,
+  newPassword: string,
+): Promise<{ user_id: number; password_reset: boolean }> {
+  return apiFetch(`/api/users/${userId}/reset-password`, {
+    method: 'POST',
+    body: JSON.stringify({ new_password: newPassword }),
+  });
+}
+
+export async function createNotification(body: {
+  receiver_user_id: number;
+  cohort_id?: number | null;
+  notification_type: string;
+  message: string;
+}): Promise<{ created: boolean }> {
+  return apiFetch('/api/notifications', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function deleteNotification(notificationId: number): Promise<{ deleted: boolean }> {
+  return apiFetch(`/api/notifications/${notificationId}`, { method: 'DELETE' });
+}
+
+export async function fetchAuditLogs(opts?: {
+  actor_user_id?: number;
+  tool_name?: string;
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  before_id?: number;
+  signal?: AbortSignal;
+}): Promise<{ logs: AuditLogItem[]; next_id: number | null; has_more: boolean }> {
+  const params = new URLSearchParams();
+  if (opts?.actor_user_id) params.set('actor_user_id', String(opts.actor_user_id));
+  if (opts?.tool_name?.trim()) params.set('tool_name', opts.tool_name.trim());
+  if (opts?.date_from?.trim()) params.set('date_from', opts.date_from.trim());
+  if (opts?.date_to?.trim()) params.set('date_to', opts.date_to.trim());
+  if (opts?.before_id) params.set('before_id', String(opts.before_id));
+  params.set('limit', String(opts?.limit ?? 30));
+  return apiFetch(`/api/audit?${params.toString()}`, { signal: opts?.signal });
 }

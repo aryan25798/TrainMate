@@ -6,19 +6,25 @@ from datetime import date, timedelta
 from typing import Any
 
 from psycopg import AsyncConnection
+from psycopg import errors as pg_errors
 
 from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
-from app.db import cohort_repo, trainer_repo
+from app.auth.passwords import hash_password
+from app.db import cohort_repo, notification_repo, trainer_repo, user_repo
 from app.guardrail.policy import assert_cohort_read_access, assert_trainer_read_access
 from app.mcp_server.schemas import (
     CheckTrainerEligibilityInput,
+    CreateTrainerInput,
+    DeleteTrainerInput,
     GetTrainerCapacityInput,
+    ListTrainersInput,
     SearchTrainersInput,
     SetTrainerAvailabilityInput,
     ToolErrorCode,
     ToolErrorModel,
     ToolExecutionResult,
+    UpdateTrainersInput,
 )
 from app.mcp_server.tx_helpers import evaluation_to_dict, row_to_cohort_input, row_to_trainer_input, serialize_row
 
@@ -198,4 +204,192 @@ async def tool_set_trainer_availability(
         tool_name="set_trainer_availability",
         data={"trainer": serialized},
         cards=[{"type": "trainer", "trainer": serialized}],
+    )
+
+
+async def tool_list_trainers(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: ListTrainersInput,
+) -> ToolExecutionResult:
+    rows = await trainer_repo.search_trainers_scoped(
+        conn,
+        caller,
+        query=args.query,
+        skill=args.skill,
+        only_available=args.only_available,
+        limit=args.limit,
+        offset=args.offset,
+    )
+    items = [serialize_row(r) for r in rows]
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="list_trainers",
+        data={"count": len(items), "trainers": items},
+        cards=[{"type": "trainer_list", "trainers": items}] if items else [],
+    )
+
+
+async def tool_create_trainer(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: CreateTrainerInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="create_trainer",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can create trainers"),
+        )
+    pw_hash = hash_password(args.password)
+    try:
+        user_row = await user_repo.create_user_row(
+            conn,
+            name=args.name,
+            email=args.email,
+            password_hash=pw_hash,
+            role=Role.TRAINER.value,
+            updated_by=caller.user_id,
+        )
+    except pg_errors.UniqueViolation:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="create_trainer",
+            error=ToolErrorModel(code=ToolErrorCode.CONFLICT, message=f"Email '{args.email}' already exists"),
+        )
+
+    created = await trainer_repo.create_trainer_row(
+        conn,
+        user_id=int(user_row["user_id"]),
+        skill_set=args.skill_set,
+        experience_years=args.experience_years,
+        available_from=args.available_from,
+        available_till=args.available_till,
+        max_workload=args.max_workload,
+        updated_by=caller.user_id,
+    )
+    full = await trainer_repo.get_trainer_by_id(conn, int(created["trainer_id"]))
+    serialized = serialize_row(full or created)
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="create_trainer",
+        data={"trainer": serialized},
+        cards=[{"type": "trainer", "trainer": serialized}],
+    )
+
+
+async def tool_update_trainers(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: UpdateTrainersInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="update_trainers",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can bulk update trainers"),
+        )
+
+    trainer_ids = [u.trainer_id for u in args.updates]
+    locked_map = await trainer_repo.lock_trainers_ordered(conn, trainer_ids)
+    missing = [tid for tid in trainer_ids if tid not in locked_map]
+    if missing:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="update_trainers",
+            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer(s) not found: {missing}"),
+        )
+
+    updated_rows: list[dict[str, Any]] = []
+    for entry in args.updates:
+        cur = locked_map[entry.trainer_id]
+        eff_from = entry.available_from or cur["available_from"]
+        eff_till = entry.available_till or cur["available_till"]
+        if eff_till < eff_from:
+            return ToolExecutionResult(
+                ok=False,
+                tool_name="update_trainers",
+                error=ToolErrorModel(
+                    code=ToolErrorCode.VALIDATION_ERROR,
+                    message=(
+                        f"Trainer #{entry.trainer_id} ({cur['name']}): "
+                        "available_till cannot be before available_from"
+                    ),
+                ),
+            )
+        if entry.name is not None or entry.email is not None:
+            try:
+                await user_repo.update_user_fields(
+                    conn,
+                    int(cur["user_id"]),
+                    name=entry.name,
+                    email=entry.email,
+                    updated_by=caller.user_id,
+                )
+            except pg_errors.UniqueViolation:
+                return ToolExecutionResult(
+                    ok=False,
+                    tool_name="update_trainers",
+                    error=ToolErrorModel(code=ToolErrorCode.CONFLICT, message=f"Email '{entry.email}' already exists"),
+                )
+        await trainer_repo.update_trainer_fields(
+            conn,
+            entry.trainer_id,
+            skill_set=entry.skill_set,
+            experience_years=entry.experience_years,
+            available_from=entry.available_from,
+            available_till=entry.available_till,
+            max_workload=entry.max_workload,
+            updated_by=caller.user_id,
+        )
+        # Re-read post-commit/post-update truth inside the transaction
+        refreshed = await trainer_repo.get_trainer_by_id(conn, entry.trainer_id)
+        if refreshed is not None:
+            updated_rows.append(serialize_row(refreshed))
+
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="update_trainers",
+        data={"count": len(updated_rows), "trainers": updated_rows},
+        cards=[{"type": "trainer_list", "trainers": updated_rows}] if updated_rows else [],
+    )
+
+
+async def tool_delete_trainer(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: DeleteTrainerInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_trainer",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can delete trainers"),
+        )
+    locked = await trainer_repo.get_trainer_by_id(conn, args.trainer_id, for_update=True)
+    if locked is None:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_trainer",
+            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{args.trainer_id} not found"),
+        )
+    affected_cohorts = await trainer_repo.unassign_trainer_cohorts(conn, args.trainer_id, updated_by=caller.user_id)
+    for ch in affected_cohorts:
+        await notification_repo.create_notification(
+            conn,
+            cohort_id=int(ch["cohort_id"]),
+            receiver_user_id=int(ch["coach_user_id"]),
+            notification_type="TRAINER_REMOVED",
+            message=f"Trainer {locked['name']} was removed; cohort {ch['cohort_code']} is now UNASSIGNED.",
+        )
+    deleted = await trainer_repo.delete_trainer_row(conn, args.trainer_id)
+    return ToolExecutionResult(
+        ok=deleted,
+        tool_name="delete_trainer",
+        data={
+            "deleted": deleted,
+            "trainer_id": args.trainer_id,
+            "trainer_name": locked["name"],
+            "unassigned_cohorts": [c["cohort_code"] for c in affected_cohorts],
+        },
     )

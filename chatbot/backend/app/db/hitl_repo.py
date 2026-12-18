@@ -80,3 +80,28 @@ async def update_hitl_decision(
         row = await cur.fetchone()
         assert row is not None
         return dict(row)
+
+
+async def get_pending_hitl_for_thread(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+) -> dict[str, Any] | None:
+    """Return the latest unexpired PENDING HITL request for (user_id, thread_id), if any."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT *
+            FROM chatbot.hitl_request
+            WHERE thread_id = %s
+              AND user_id = %s
+              AND status = 'PENDING'
+              AND expires_at > NOW()
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (thread_id, user_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None

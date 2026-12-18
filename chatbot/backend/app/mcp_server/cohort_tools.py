@@ -11,16 +11,21 @@ from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
 from app.db import cohort_repo, notification_repo, trainer_repo
 from app.guardrail.policy import assert_cohort_read_access, assert_cohort_write_access
+from app.mcp_server.allocation_tools import tool_override_trainer
 from app.mcp_server.schemas import (
     ChangeCohortStatusInput,
     CreateCohortInput,
     DeleteCohortInput,
+    DeleteCohortsInput,
     GetCohortInput,
+    OverrideCohortStatusInput,
+    OverrideTrainerInput,
     SearchCohortsInput,
     ToolErrorCode,
     ToolErrorModel,
     ToolExecutionResult,
     UpdateCohortInput,
+    UpdateCohortsInput,
 )
 from app.mcp_server.tx_helpers import (
     allocate_locked_cohort_in_tx,
@@ -426,6 +431,198 @@ async def tool_delete_cohort(
             "cohort_id": args.cohort_id,
             "cohort_code": locked["cohort_code"],
             "released_trainer_id": assigned_tid,
+            "deleted_notifications": deleted_notifs,
+        },
+    )
+
+
+async def tool_override_cohort_status(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: OverrideCohortStatusInput,
+) -> ToolExecutionResult:
+    """Admin-only status override supporting all 7 statuses with consistency & audit."""
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="override_cohort_status",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can override cohort status"),
+        )
+    reason = args.reason.strip()
+    if not reason:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="override_cohort_status",
+            error=ToolErrorModel(code=ToolErrorCode.VALIDATION_ERROR, message="A written reason is required"),
+        )
+
+    locked = await cohort_repo.get_cohort_by_id(conn, args.cohort_id, for_update=True)
+    if locked is None:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="override_cohort_status",
+            error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Cohort #{args.cohort_id} not found"),
+        )
+
+    expected_version = args.expected_version if args.expected_version is not None else int(locked["version"])
+    if int(locked["version"]) != expected_version:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="override_cohort_status",
+            error=ToolErrorModel(
+                code=ToolErrorCode.CONFLICT,
+                message="Cohort was changed by someone else.",
+                details={"fresh_cohort": serialize_row(locked)},
+            ),
+        )
+
+    old_status = str(locked["status"]).upper()
+    target_status = args.status
+    assigned_tid = locked.get("assigned_trainer_id")
+
+    # Moving to ASSIGNED requires an existing trainer or explicit trainer_id (delegated to override_trainer)
+    if target_status == "ASSIGNED" and assigned_tid is None:
+        if args.trainer_id is None:
+            return ToolExecutionResult(
+                ok=False,
+                tool_name="override_cohort_status",
+                error=ToolErrorModel(
+                    code=ToolErrorCode.VALIDATION_ERROR,
+                    message="Cohort has no trainer. Provide trainer_id to assign via Admin override.",
+                ),
+            )
+        return await tool_override_trainer(
+            conn,
+            caller,
+            OverrideTrainerInput(cohort_id=args.cohort_id, new_trainer_id=args.trainer_id, reason=reason),
+        )
+
+    # Moving an assigned cohort to UNASSIGNED, PENDING, PROCESSING, or CANCELLED releases the trainer
+    release_statuses = {"UNASSIGNED", "PENDING", "PROCESSING", "CANCELLED"}
+    should_release = target_status in release_statuses and assigned_tid is not None
+    if should_release and assigned_tid is not None:
+        locked_t = await trainer_repo.get_trainer_by_id(conn, int(assigned_tid), for_update=True)
+        if locked_t is not None:
+            await trainer_repo.adjust_trainer_workload(conn, int(assigned_tid), -1, caller.user_id)
+
+    # Moving a cancelled cohort back to a live status does not restore a trainer
+    updated = await cohort_repo.update_cohort_status_only(
+        conn,
+        args.cohort_id,
+        expected_version,
+        status=target_status,
+        updated_by=caller.user_id,
+        clear_trainer=should_release,
+        explanation=reason if should_release else None,
+    )
+    if updated is None:
+        fresh = await cohort_repo.get_cohort_by_id(conn, args.cohort_id)
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="override_cohort_status",
+            error=ToolErrorModel(
+                code=ToolErrorCode.CONFLICT,
+                message="Cohort was changed by someone else.",
+                details={"fresh_cohort": serialize_row(fresh) if fresh else None},
+            ),
+        )
+
+    refreshed = await cohort_repo.get_cohort_by_id(conn, args.cohort_id)
+    serialized = serialize_row(refreshed or updated)
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="override_cohort_status",
+        data={
+            "cohort": serialized,
+            "old_status": old_status,
+            "new_status": target_status,
+            "reason": reason,
+            "released_trainer_id": assigned_tid if should_release else None,
+        },
+        cards=[{"type": "cohort", "cohort": serialized}],
+    )
+
+
+async def tool_update_cohorts(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: UpdateCohortsInput,
+) -> ToolExecutionResult:
+    """Bulk update cohorts in one transaction with post-commit re-read."""
+    if caller.role not in {Role.ADMIN, Role.COACH}:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="update_cohorts",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN or COACH can update cohorts"),
+        )
+    updated_rows: list[dict[str, Any]] = []
+    for entry in args.updates:
+        locked = await cohort_repo.get_cohort_by_id(conn, entry.cohort_id, for_update=True)
+        if locked is None:
+            return ToolExecutionResult(
+                ok=False,
+                tool_name="update_cohorts",
+                error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Cohort #{entry.cohort_id} not found"),
+            )
+        assert_cohort_write_access(caller, int(locked["coach_user_id"]))
+        expected_version = entry.expected_version if entry.expected_version is not None else int(locked["version"])
+        res = await tool_update_cohort(
+            conn,
+            caller,
+            UpdateCohortInput(
+                cohort_id=entry.cohort_id,
+                expected_version=expected_version,
+                service_line=entry.service_line,
+                stream=entry.stream,
+                required_skill=entry.required_skill,
+                trainee_count=entry.trainee_count,
+                start_date=entry.start_date,
+                end_date=entry.end_date,
+                location=entry.location,
+                vertical=entry.vertical,
+            ),
+        )
+        if not res.ok:
+            return res
+        if res.data and isinstance(res.data.get("cohort"), dict):
+            updated_rows.append(res.data["cohort"])
+
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="update_cohorts",
+        data={"count": len(updated_rows), "cohorts": updated_rows},
+        cards=[{"type": "cohort_list", "cohorts": updated_rows}] if updated_rows else [],
+    )
+
+
+async def tool_delete_cohorts(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: DeleteCohortsInput,
+) -> ToolExecutionResult:
+    """Admin-only bulk delete up to 25 cohorts in one transaction."""
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_cohorts",
+            error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only ADMIN can bulk delete cohorts"),
+        )
+    deleted_codes: list[str] = []
+    deleted_notifs = 0
+    for cid in args.cohort_ids:
+        res = await tool_delete_cohort(conn, caller, DeleteCohortInput(cohort_id=cid))
+        if not res.ok:
+            return res
+        if res.data:
+            deleted_codes.append(str(res.data.get("cohort_code", cid)))
+            deleted_notifs += int(res.data.get("deleted_notifications", 0))
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="delete_cohorts",
+        data={
+            "deleted_count": len(deleted_codes),
+            "cohort_ids": args.cohort_ids,
+            "cohort_codes": deleted_codes,
             "deleted_notifications": deleted_notifs,
         },
     )

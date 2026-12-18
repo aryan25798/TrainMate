@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -23,10 +24,16 @@ from app.db import audit_repo, conversation_repo, hitl_repo, idempotency_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction
 from app.mcp_server.client import MCPToolClient
-from app.observability.logging import ctx_thread_id
+from app.observability.logging import ctx_thread_id, get_logger
 from app.observability.metrics import HITL_DECISIONS_TOTAL
+from app.observability.perf import RequestPerfTracker, ctx_perf
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/agent", tags=["agent"])
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+}
 
 
 class ChatRequest(BaseModel):
@@ -112,10 +119,11 @@ async def chat_stream(
             stored = existing.get("stored_response") or {}
 
             async def _replay_stream() -> AsyncIterator[str]:
+                yield _format_sse("started", {"thread_id": thread_id, "request_id": req_id, "replay": True})
                 for ev in stored.get("events", []):
                     yield _format_sse(str(ev["event"]), dict(ev["data"]))
 
-            return StreamingResponse(_replay_stream(), media_type="text/event-stream")
+            return StreamingResponse(_replay_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
         # Verify thread ownership if existing thread_id supplied
         existing_thread = await conversation_repo.get_thread(conn, thread_id)
@@ -132,6 +140,9 @@ async def chat_stream(
         history_rows, _, _ = await conversation_repo.list_messages_paginated(
             conn, thread_id=thread_id, user_id=caller.user_id, limit=20
         )
+        pending_hitl_row = await hitl_repo.get_pending_hitl_for_thread(
+            conn, thread_id=thread_id, user_id=caller.user_id
+        )
         await conversation_repo.append_message(
             conn,
             thread_id=thread_id,
@@ -140,10 +151,53 @@ async def chat_stream(
             content=payload.message,
         )
 
+    existing_pending_hitl: dict[str, Any] | None = (
+        {
+            "hitl_id": str(pending_hitl_row["hitl_id"]),
+            "action_name": pending_hitl_row.get("action_name"),
+            "consequence_summary": pending_hitl_row.get("consequence_summary"),
+        }
+        if pending_hitl_row
+        else None
+    )
     history = [{"role": r["role"], "content": r["content"]} for r in history_rows]
     orchestrator = _get_orchestrator(request)
 
+    async def _generate_title_bg(user_msg: str) -> None:
+        try:
+            words = [w for w in user_msg.strip().split() if w]
+            if len(words) <= 6:
+                return
+            llm = getattr(orchestrator, "llm", None)
+            if llm is None:
+                return
+            res = await llm.generate(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Summarize the user's request into a concise 4-6 word title. "
+                            "Return only the title, no quotes."
+                        ),
+                    },
+                    {"role": "user", "content": user_msg[:400]},
+                ],
+                temperature=0.0,
+                max_tokens=24,
+            )
+            title = (res.content or "").strip().strip('"').strip("'")[:80]
+            if not title or db.app_pool is None:
+                return
+            async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+                await conversation_repo.update_thread_title(
+                    conn, thread_id=thread_id, user_id=caller.user_id, title=title
+                )
+        except Exception:
+            logger.debug("background_title_generation_skipped", exc_info=True)
+
     async def _live_stream() -> AsyncIterator[str]:
+        perf = RequestPerfTracker(request_id=req_id, route="/api/agent/chat")
+        perf_token = ctx_perf.set(perf)
         queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
         recorded_events: list[dict[str, Any]] = []
 
@@ -159,93 +213,129 @@ async def chat_stream(
                     history_messages=history,
                     request_id=req_id,
                     idempotency_key=idem_key,
+                    existing_pending_hitl=existing_pending_hitl,
                     event_cb=_emit,
                 )
             )
 
-        task = asyncio.create_task(_run_graph())
-        while not task.done() or not queue.empty():
-            try:
-                ev_name, ev_data = await asyncio.wait_for(queue.get(), timeout=0.05)
-                recorded_events.append({"event": ev_name, "data": ev_data})
-                yield _format_sse(ev_name, ev_data)
-            except TimeoutError:
-                continue
-
         try:
-            final_state = await task
-        except Exception:
-            err_data = {"code": "agent_error", "message": "Agent execution failed", "request_id": req_id}
-            recorded_events.append({"event": "error", "data": err_data})
-            yield _format_sse("error", err_data)
+            yield _format_sse("started", {"thread_id": thread_id, "request_id": req_id})
+            task = asyncio.create_task(_run_graph())
+            last_heartbeat = time.monotonic()
+            while not task.done() or not queue.empty():
+                try:
+                    ev_name, ev_data = await asyncio.wait_for(queue.get(), timeout=0.25)
+                    recorded_events.append({"event": ev_name, "data": ev_data})
+                    last_heartbeat = time.monotonic()
+                    yield _format_sse(ev_name, ev_data)
+                except TimeoutError:
+                    if time.monotonic() - last_heartbeat >= 15.0:
+                        last_heartbeat = time.monotonic()
+                        yield ": keep-alive\n\n"
+                    continue
+
+            try:
+                final_state = await task
+            except Exception:
+                logger.exception("agent_graph_failed", extra={"extra_data": {"request_id": req_id}})
+                err_data = {"code": "agent_error", "message": "Agent execution failed", "request_id": req_id}
+                done_err: dict[str, Any] = {
+                    "thread_id": thread_id,
+                    "content": "",
+                    "tool_events": [],
+                    "cards": [],
+                    "pending_hitl": None,
+                }
+                recorded_events.append({"event": "error", "data": err_data})
+                recorded_events.append({"event": "done", "data": done_err})
+                yield _format_sse("error", err_data)
+                yield _format_sse("done", done_err)
+                assert db.app_pool is not None
+                async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+                    await idempotency_repo.complete_idempotency_key(
+                        conn,
+                        user_id=caller.user_id,
+                        endpoint="/api/agent/chat",
+                        key=idem_key,
+                        status_code=500,
+                        stored_response={"events": recorded_events},
+                        failed=True,
+                    )
+                return
+
+            reply_text = str(final_state.get("final_response") or "")
+            if final_state.get("error_message"):
+                err_data = {
+                    "code": "llm_or_agent_error",
+                    "message": str(final_state["error_message"]),
+                    "request_id": req_id,
+                }
+                recorded_events.append({"event": "error", "data": err_data})
+                yield _format_sse("error", err_data)
+
+            async for chunk in chunk_text_for_sse(reply_text):
+                tok_data = {"delta": chunk}
+                recorded_events.append({"event": "token", "data": tok_data})
+                yield _format_sse("token", tok_data)
+
+            pending_hitl = final_state.get("pending_hitl")
+            hitl_id = (
+                str(pending_hitl["hitl_id"]) if isinstance(pending_hitl, dict) and pending_hitl.get("hitl_id") else None
+            )
+            tool_events = list(final_state.get("tool_events") or [])
+            cards = list(final_state.get("cards") or [])
+
+            done_data: dict[str, Any] = {
+                "thread_id": thread_id,
+                "content": reply_text,
+                "tool_events": tool_events,
+                "cards": cards,
+                "pending_hitl": pending_hitl,
+            }
+            recorded_events.append({"event": "done", "data": done_data})
+
             assert db.app_pool is not None
             async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+                await conversation_repo.append_message(
+                    conn,
+                    thread_id=thread_id,
+                    user_id=caller.user_id,
+                    role="assistant",
+                    content=reply_text,
+                    tool_events=tool_events,
+                    cards=cards,
+                    hitl_id=hitl_id,
+                )
                 await idempotency_repo.complete_idempotency_key(
                     conn,
                     user_id=caller.user_id,
                     endpoint="/api/agent/chat",
                     key=idem_key,
-                    status_code=500,
+                    status_code=200,
                     stored_response={"events": recorded_events},
-                    failed=True,
                 )
-            return
 
-        reply_text = str(final_state.get("final_response") or "")
-        if final_state.get("error_message"):
-            err_data = {
-                "code": "llm_or_agent_error",
-                "message": str(final_state["error_message"]),
-                "request_id": req_id,
+            if not history and reply_text:
+                asyncio.create_task(_generate_title_bg(payload.message))
+
+            yield _format_sse("done", done_data)
+        except Exception:
+            logger.exception("sse_stream_unhandled_error", extra={"extra_data": {"request_id": req_id}})
+            err_data = {"code": "stream_error", "message": "Streaming interrupted unexpectedly", "request_id": req_id}
+            done_err = {
+                "thread_id": thread_id,
+                "content": "",
+                "tool_events": [],
+                "cards": [],
+                "pending_hitl": None,
             }
-            recorded_events.append({"event": "error", "data": err_data})
             yield _format_sse("error", err_data)
+            yield _format_sse("done", done_err)
+        finally:
+            perf.emit_summary_log()
+            ctx_perf.reset(perf_token)
 
-        async for chunk in chunk_text_for_sse(reply_text):
-            tok_data = {"delta": chunk}
-            recorded_events.append({"event": "token", "data": tok_data})
-            yield _format_sse("token", tok_data)
-
-        pending_hitl = final_state.get("pending_hitl")
-        hitl_id = (
-            str(pending_hitl["hitl_id"]) if isinstance(pending_hitl, dict) and pending_hitl.get("hitl_id") else None
-        )
-        tool_events = list(final_state.get("tool_events") or [])
-        cards = list(final_state.get("cards") or [])
-
-        done_data: dict[str, Any] = {
-            "thread_id": thread_id,
-            "content": reply_text,
-            "tool_events": tool_events,
-            "cards": cards,
-            "pending_hitl": pending_hitl,
-        }
-        recorded_events.append({"event": "done", "data": done_data})
-
-        assert db.app_pool is not None
-        async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-            await conversation_repo.append_message(
-                conn,
-                thread_id=thread_id,
-                user_id=caller.user_id,
-                role="assistant",
-                content=reply_text,
-                tool_events=tool_events,
-                cards=cards,
-                hitl_id=hitl_id,
-            )
-            await idempotency_repo.complete_idempotency_key(
-                conn,
-                user_id=caller.user_id,
-                endpoint="/api/agent/chat",
-                key=idem_key,
-                status_code=200,
-                stored_response={"events": recorded_events},
-            )
-
-        yield _format_sse("done", done_data)
-
-    return StreamingResponse(_live_stream(), media_type="text/event-stream")
+    return StreamingResponse(_live_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @router.post("/confirm")
@@ -375,11 +465,7 @@ async def confirm_hitl(
         await hitl_repo.update_hitl_decision(
             conn, payload.hitl_id, status=final_status, decision_result=decision_payload
         )
-        summary_msg = (
-            f"Confirmed and executed: {action_name}."
-            if exec_result.ok
-            else f"Confirmed {action_name} failed: {exec_result.error.message if exec_result.error else 'Error'}"
-        )
+        summary_msg = _format_post_commit_summary(action_name, exec_result)
         await conversation_repo.append_message(
             conn,
             thread_id=payload.thread_id,
@@ -396,8 +482,38 @@ async def confirm_hitl(
         "thread_id": payload.thread_id,
         "status": final_status,
         "idempotent_replay": False,
+        "confirmation_message": summary_msg,
         "result": decision_payload,
     }
+
+
+def _format_post_commit_summary(action_name: str, exec_result: Any) -> str:
+    if not exec_result.ok:
+        return f"Confirmed {action_name} failed: {exec_result.error.message if exec_result.error else 'Error'}"
+    data = exec_result.data or {}
+    if isinstance(data.get("trainers"), list) and data["trainers"]:
+        parts = [
+            f"{t.get('name', t.get('trainer_id'))}: {t.get('available_from')} to {t.get('available_till')}"
+            for t in data["trainers"]
+        ]
+        return f"Confirmed and executed: {action_name}. Stored records: {'; '.join(parts)}."
+    if isinstance(data.get("cohorts"), list) and data["cohorts"]:
+        parts = [f"{c.get('cohort_code', c.get('cohort_id'))} ({c.get('status')})" for c in data["cohorts"]]
+        return f"Confirmed and executed: {action_name}. Stored cohorts: {', '.join(parts)}."
+    if isinstance(data.get("cohort"), dict):
+        c = data["cohort"]
+        return (
+            f"Confirmed and executed: {action_name}. "
+            f"Cohort {c.get('cohort_code')} is now {c.get('status')}"
+            + (f" (trainer: {c.get('assigned_trainer_name')})." if c.get("assigned_trainer_name") else ".")
+        )
+    if isinstance(data.get("trainer"), dict):
+        t = data["trainer"]
+        return (
+            f"Confirmed and executed: {action_name}. "
+            f"Trainer {t.get('name')} window: {t.get('available_from')} to {t.get('available_till')}."
+        )
+    return f"Confirmed and executed: {action_name}."
 
 
 @router.post("/email-sync")
@@ -417,7 +533,7 @@ async def run_email_sync(
 
 @router.get("/threads")
 async def list_threads(
-    limit: int = Query(default=20, ge=1, le=50),
+    limit: int = Query(default=30, ge=1, le=50),
     cursor: str | None = Query(default=None, max_length=256),
     q: str | None = Query(default=None, max_length=120),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
@@ -435,7 +551,7 @@ async def list_threads(
 @router.get("/history")
 async def get_history(
     thread_id: str = Query(min_length=1, max_length=128),
-    limit: int = Query(default=40, ge=1, le=100),
+    limit: int = Query(default=30, ge=1, le=100),
     before_cursor: str | None = Query(default=None, max_length=128),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
@@ -445,7 +561,7 @@ async def get_history(
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
         thread = await conversation_repo.get_thread(conn, thread_id)
         if thread is not None and int(thread["user_id"]) != caller.user_id:
-            raise ApiError(403, "forbidden", "Thread does not belong to the signed-in user")
+            raise ApiError(404, "not_found", "Thread not found")
         items, next_cursor, has_more = await conversation_repo.list_messages_paginated(
             conn, thread_id=thread_id, user_id=caller.user_id, limit=limit, before_cursor=before_cursor
         )

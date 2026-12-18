@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ArrowDown,
@@ -14,6 +14,7 @@ import {
   Sun,
 } from 'lucide-react';
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -22,6 +23,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CohortCard } from '../../components/CohortCard';
@@ -43,6 +45,7 @@ import type {
   ChatMessage,
   HITLRequest,
   HistoryMessage,
+  ThreadSummary,
   ToolEvent,
 } from '../../lib/types';
 
@@ -87,6 +90,190 @@ function makeId(): string {
 
 const INSIGHTS_STORAGE_KEY = 'tm_insights_collapsed';
 
+interface ChatMessageRowProps {
+  msg: ChatMessage;
+  isStreamingRow: boolean;
+  wakingServer: boolean;
+  userInitial: string;
+  isCopied: boolean;
+  onCopy: (id: string, text: string) => void;
+  renderCard: (card: CardData, idx: number) => ReactNode;
+  onConfirm: (hitlId: string, tid: string, decision: 'APPROVE' | 'REJECT') => Promise<void>;
+}
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  msg,
+  isStreamingRow,
+  wakingServer,
+  userInitial,
+  isCopied,
+  onCopy,
+  renderCard,
+  onConfirm,
+}: ChatMessageRowProps) {
+  const showTyping = isStreamingRow && msg.role === 'assistant' && !msg.content;
+  const ts = formatMessageTime(msg.created_at);
+
+  if (msg.role === 'user') {
+    return (
+      <div className="msg-row-user" data-testid="chat-message-row">
+        <div className="msg-bubble-user">
+          <div>{msg.content}</div>
+          {ts ? (
+            <div
+              className="num"
+              style={{
+                fontSize: '11px',
+                color: 'var(--ink-muted)',
+                textAlign: 'right',
+                marginTop: '4px',
+              }}
+            >
+              {ts}
+            </div>
+          ) : null}
+        </div>
+        <span
+          aria-hidden="true"
+          style={{
+            width: '28px',
+            height: '28px',
+            borderRadius: '50%',
+            background: 'var(--brand)',
+            color: 'var(--ink-on-brand)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '12px',
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          {userInitial}
+        </span>
+      </div>
+    );
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <div
+        data-testid="chat-message-row"
+        style={{
+          fontSize: 'var(--text-xs)',
+          color: 'var(--ink-secondary)',
+          padding: '6px 12px',
+          background: 'var(--bg-subtle)',
+          borderRadius: 'var(--radius-md)',
+          alignSelf: 'flex-start',
+        }}
+      >
+        {msg.content}
+      </div>
+    );
+  }
+
+  return (
+    <div className="msg-row-assistant" data-testid="chat-message-row">
+      <TrainMateLogo compact size={28} />
+      <div className="msg-bubble-assistant">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 'var(--space-3)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: 'var(--space-2)',
+            }}
+          >
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>TrainMate Assistant</span>
+            {ts ? (
+              <span className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
+                {ts}
+              </span>
+            ) : null}
+          </div>
+
+          {msg.content && !showTyping ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{
+                minHeight: '28px',
+                padding: '0 8px',
+                fontSize: '11px',
+                color: 'var(--ink-muted)',
+              }}
+              onClick={() => onCopy(msg.id, msg.content)}
+              aria-label="Copy assistant response"
+            >
+              {isCopied ? (
+                <>
+                  <Check size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          ) : null}
+        </div>
+
+        {msg.tool_events && msg.tool_events.length > 0 ? (
+          <ToolActivity events={msg.tool_events} />
+        ) : null}
+
+        {showTyping ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+            <div className="typing-dots" aria-label="Assistant is thinking">
+              <span />
+              <span />
+              <span />
+            </div>
+            {wakingServer ? (
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
+                Waking up server...
+              </span>
+            ) : null}
+          </div>
+        ) : isStreamingRow ? (
+          <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{msg.content}</div>
+        ) : (
+          <MarkdownContent content={msg.content} />
+        )}
+
+        {msg.cards && msg.cards.length > 0 ? (
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--space-2)',
+            }}
+          >
+            {msg.cards.map((c, cIdx) => renderCard(c, cIdx))}
+          </div>
+        ) : null}
+
+        {msg.pending_hitl ? (
+          <div style={{ width: '100%', maxWidth: '580px' }}>
+            <ConfirmationCard hitl={msg.pending_hitl} onDecide={onConfirm} />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+});
+
 export default function ChatWorkspace() {
   const { user } = useAuth();
   const { openMobileSidebar, online } = useShell();
@@ -99,9 +286,11 @@ export default function ChatWorkspace() {
   const urlNew = searchParams.get('new');
 
   const [threadId, setThreadId] = useState<string>(() => urlThread || makeId());
+  const [isLocalNewThread, setIsLocalNewThread] = useState<boolean>(() => !urlThread);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [lastFailedSend, setLastFailedSend] = useState<{ message: string; key: string } | null>(
     null,
@@ -126,7 +315,7 @@ export default function ChatWorkspace() {
     });
   };
 
-  const handleCopyMessage = async (id: string, text: string) => {
+  const handleCopyMessage = useCallback(async (id: string, text: string) => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -137,7 +326,7 @@ export default function ChatWorkspace() {
     } catch {
       // clipboard unavailable
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!contextOpen) return;
@@ -172,18 +361,41 @@ export default function ChatWorkspace() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeThreadRef = useRef<string>(threadId);
+  const tokenBufferRef = useRef<string>('');
+  const rafIdRef = useRef<number | null>(null);
   const nearBottomRef = useRef(true);
   const pendingPrependAdjustRef = useRef<{
     prevScrollHeight: number;
     prevScrollTop: number;
   } | null>(null);
 
+  useEffect(() => {
+    activeThreadRef.current = threadId;
+  }, [threadId]);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+      }
+    };
+  }, []);
+
   // Sync URL thread selection or "New Chat" trigger from sidebar
   useEffect(() => {
     if (urlThread && urlThread !== threadId) {
       abortRef.current?.abort();
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      tokenBufferRef.current = '';
       setStreaming(false);
+      setWakingServer(false);
+      setIsLocalNewThread(false);
       setThreadId(urlThread);
+      setMessages([]);
       setStreamError(null);
       setOldestCursor(null);
       setHasOlder(false);
@@ -196,7 +408,14 @@ export default function ChatWorkspace() {
   useEffect(() => {
     if (!urlNew) return;
     abortRef.current?.abort();
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    tokenBufferRef.current = '';
     setStreaming(false);
+    setWakingServer(false);
+    setIsLocalNewThread(true);
     setThreadId(makeId());
     setMessages([]);
     setStreamError(null);
@@ -212,18 +431,20 @@ export default function ChatWorkspace() {
 
   const historyQuery = useQuery({
     queryKey: ['history', threadId],
-    queryFn: ({ signal }) => fetchHistory(threadId, { limit: 40, signal }),
-    enabled: Boolean(user) && Boolean(threadId),
+    queryFn: ({ signal }) => fetchHistory(threadId, { limit: 30, signal }),
+    enabled: Boolean(user) && Boolean(threadId) && !isLocalNewThread,
+    staleTime: 30_000,
   });
 
   useEffect(() => {
-    if (!historyQuery.data) return;
+    if (!historyQuery.data || isLocalNewThread) return;
+    if (historyQuery.data.thread_id && historyQuery.data.thread_id !== threadId) return;
     const mapped = mapHistoryMessages(threadId, historyQuery.data.messages);
     setMessages(mapped);
     setOldestCursor(historyQuery.data.next_cursor ?? null);
     setHasOlder(Boolean(historyQuery.data.has_more));
     setLoadOlderError(null);
-  }, [historyQuery.data, threadId]);
+  }, [historyQuery.data, threadId, isLocalNewThread]);
 
   const loadOlderMessages = useCallback(async () => {
     if (!threadId || !hasOlder || !oldestCursor || loadingOlder) return;
@@ -237,7 +458,7 @@ export default function ChatWorkspace() {
     setLoadingOlder(true);
     setLoadOlderError(null);
     try {
-      const res = await fetchHistory(threadId, { beforeCursor: oldestCursor, limit: 40 });
+      const res = await fetchHistory(threadId, { beforeCursor: oldestCursor, limit: 30 });
       const older = mapHistoryMessages(threadId, res.messages);
       setMessages((prev) => {
         const existingIds = new Set(prev.map((m) => m.id));
@@ -297,7 +518,7 @@ export default function ChatWorkspace() {
     }
   }, [messages, streaming]);
 
-  const isVirtualized = messages.length > 40;
+  const isVirtualized = messages.length > 80;
   const virtualizer = useVirtualizer({
     count: isVirtualized ? messages.length : 0,
     getScrollElement: () => scrollRef.current,
@@ -334,6 +555,7 @@ export default function ChatWorkspace() {
     const trimmed = text.trim();
     if (!trimmed || streaming) return;
 
+    const activeThreadId = threadId;
     const idempotencyKey = existingKey ?? makeId();
     const userMsgId = `u-${makeId()}`;
     const assistantMsgId = `a-${makeId()}`;
@@ -341,6 +563,7 @@ export default function ChatWorkspace() {
     nearBottomRef.current = true;
     setStreamError(null);
     setLastFailedSend(null);
+    setWakingServer(false);
     if (!existingKey) {
       setDraft('');
       setMessages((prev) => [
@@ -361,17 +584,86 @@ export default function ChatWorkspace() {
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
+    tokenBufferRef.current = '';
+    const wakingTimer = window.setTimeout(() => {
+      if (activeThreadRef.current === activeThreadId) {
+        setWakingServer(true);
+      }
+    }, 3000);
+
+    const flushTokens = () => {
+      rafIdRef.current = null;
+      const buffered = tokenBufferRef.current;
+      tokenBufferRef.current = '';
+      if (!buffered || activeThreadRef.current !== activeThreadId) return;
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === assistantMsgId ? { ...msg, content: msg.content + buffered } : msg,
+        ),
+      );
+    };
 
     try {
       await streamChatTurn(
-        { threadId, message: trimmed, idempotencyKey, signal: controller.signal },
+        {
+          threadId: activeThreadId,
+          message: trimmed,
+          idempotencyKey,
+          signal: controller.signal,
+          onStatus: (status) => {
+            if (activeThreadRef.current !== activeThreadId) return;
+            if (status === 'waking') {
+              setWakingServer(true);
+            } else if (status === 'connected') {
+              window.clearTimeout(wakingTimer);
+              setWakingServer(false);
+            }
+          },
+        },
         (eventName, data) => {
+          if (activeThreadRef.current !== activeThreadId) return;
+
+          if (eventName === 'started') {
+            window.clearTimeout(wakingTimer);
+            setWakingServer(false);
+            return;
+          }
+
+          if (eventName === 'token') {
+            tokenBufferRef.current += String(data.delta ?? '');
+            if (rafIdRef.current === null) {
+              rafIdRef.current = window.requestAnimationFrame(flushTokens);
+            }
+            return;
+          }
+
+          if (eventName === 'done') {
+            if (rafIdRef.current !== null) {
+              window.cancelAnimationFrame(rafIdRef.current);
+              rafIdRef.current = null;
+            }
+            const leftover = tokenBufferRef.current;
+            tokenBufferRef.current = '';
+            setMessages((prev) =>
+              prev.map((msg) =>
+                msg.id === assistantMsgId
+                  ? {
+                      ...msg,
+                      content: String(data.content ?? msg.content + leftover),
+                      tool_events: (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
+                      cards: (data.cards as CardData[] | undefined) ?? msg.cards,
+                      pending_hitl:
+                        (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
+                    }
+                  : msg,
+              ),
+            );
+            return;
+          }
+
           setMessages((prev) =>
             prev.map((msg) => {
               if (msg.id !== assistantMsgId) return msg;
-              if (eventName === 'token') {
-                return { ...msg, content: msg.content + String(data.delta ?? '') };
-              }
               if (eventName === 'tool_started') {
                 const nextEvents: ToolEvent[] = [
                   ...(msg.tool_events ?? []),
@@ -401,41 +693,66 @@ export default function ChatWorkspace() {
                 setStreamError(String(data.message ?? 'Error occurred'));
                 return msg;
               }
-              if (eventName === 'done') {
-                return {
-                  ...msg,
-                  content: String(data.content ?? msg.content),
-                  tool_events: (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
-                  cards: (data.cards as CardData[] | undefined) ?? msg.cards,
-                  pending_hitl:
-                    (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
-                };
-              }
               return msg;
             }),
           );
         },
       );
-      void queryClient.invalidateQueries({ queryKey: ['threads', user?.user_id] });
+
+      // Update local threads cache immediately instead of forcing a blocking round-trip
+      queryClient.setQueriesData<
+        InfiniteData<{ threads: ThreadSummary[]; next_cursor?: string | null; has_more?: boolean }>
+      >({ queryKey: ['threads', user?.user_id] }, (old) => {
+        if (!old || old.pages.length === 0) return old;
+        const nowIso = new Date().toISOString();
+        const existing = old.pages
+          .flatMap((p) => p.threads)
+          .find((t) => t.thread_id === activeThreadId);
+        const updatedItem: ThreadSummary = existing
+          ? { ...existing, updated_at: nowIso }
+          : {
+              thread_id: activeThreadId,
+              title: trimmed.slice(0, 80),
+              active_role: user?.role ?? 'COACH',
+              updated_at: nowIso,
+            };
+        const pages = old.pages.map((p, idx) => {
+          const filtered = p.threads.filter((t) => t.thread_id !== activeThreadId);
+          return idx === 0
+            ? { ...p, threads: [updatedItem, ...filtered] }
+            : { ...p, threads: filtered };
+        });
+        return { ...old, pages };
+      });
       void queryClient.invalidateQueries({ queryKey: ['unread-count'] });
     } catch (err) {
       if (controller.signal.aborted) {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === assistantMsgId && !msg.content
-              ? { ...msg, content: 'Response stream stopped by user.' }
-              : msg,
-          ),
-        );
-      } else {
+        if (activeThreadRef.current === activeThreadId) {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === assistantMsgId && !msg.content
+                ? { ...msg, content: 'Response stream stopped by user.' }
+                : msg,
+            ),
+          );
+        }
+      } else if (activeThreadRef.current === activeThreadId) {
         const msg = err instanceof Error ? err.message : 'Unable to reach server';
         setStreamError(msg);
         setLastFailedSend({ message: trimmed, key: idempotencyKey });
       }
     } finally {
-      setStreaming(false);
-      abortRef.current = null;
-      textareaRef.current?.focus();
+      window.clearTimeout(wakingTimer);
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (activeThreadRef.current === activeThreadId) {
+        setStreaming(false);
+        setWakingServer(false);
+        abortRef.current = null;
+        textareaRef.current?.focus();
+      }
     }
   };
 
@@ -445,8 +762,8 @@ export default function ChatWorkspace() {
 
   const handleConfirm = async (hitlId: string, tid: string, decision: 'APPROVE' | 'REJECT') => {
     const res = await confirmHitlRequest({ hitl_id: hitlId, thread_id: tid, decision });
-    setMessages((prev) =>
-      prev.map((m) =>
+    setMessages((prev) => {
+      const updated = prev.map((m) =>
         m.pending_hitl?.hitl_id === hitlId
           ? {
               ...m,
@@ -456,8 +773,20 @@ export default function ChatWorkspace() {
               },
             }
           : m,
-      ),
-    );
+      );
+      if (res.confirmation_message) {
+        return [
+          ...updated,
+          {
+            id: `sys-${hitlId}-${Date.now()}`,
+            role: 'system' as const,
+            content: res.confirmation_message,
+            created_at: new Date().toISOString(),
+          },
+        ];
+      }
+      return updated;
+    });
     await queryClient.invalidateQueries({ queryKey: ['history', threadId] });
     await queryClient.invalidateQueries({ queryKey: ['unread-count'] });
   };
@@ -808,168 +1137,19 @@ export default function ChatWorkspace() {
 
               {/* Conversation Turns */}
               {(() => {
-                const renderMessageRow = (msg: ChatMessage, idx: number) => {
-                  const isLast = idx === messages.length - 1;
-                  const showTyping =
-                    streaming && isLast && msg.role === 'assistant' && !msg.content;
-                  const ts = formatMessageTime(msg.created_at);
-
-                  if (msg.role === 'user') {
-                    return (
-                      <div key={msg.id} className="msg-row-user" data-testid="chat-message-row">
-                        <div className="msg-bubble-user">
-                          <div>{msg.content}</div>
-                          {ts ? (
-                            <div
-                              className="num"
-                              style={{
-                                fontSize: '11px',
-                                color: 'var(--ink-muted)',
-                                textAlign: 'right',
-                                marginTop: '4px',
-                              }}
-                            >
-                              {ts}
-                            </div>
-                          ) : null}
-                        </div>
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '50%',
-                            background: 'var(--brand)',
-                            color: 'var(--ink-on-brand)',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: '12px',
-                            fontWeight: 700,
-                            flexShrink: 0,
-                          }}
-                        >
-                          {userInitial}
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  if (msg.role === 'system') {
-                    return (
-                      <div
-                        key={msg.id}
-                        data-testid="chat-message-row"
-                        style={{
-                          fontSize: 'var(--text-xs)',
-                          color: 'var(--ink-secondary)',
-                          padding: '6px 12px',
-                          background: 'var(--bg-subtle)',
-                          borderRadius: 'var(--radius-md)',
-                          alignSelf: 'flex-start',
-                        }}
-                      >
-                        {msg.content}
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div key={msg.id} className="msg-row-assistant" data-testid="chat-message-row">
-                      <TrainMateLogo compact size={28} />
-                      <div className="msg-bubble-assistant">
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 'var(--space-3)',
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'baseline',
-                              gap: 'var(--space-2)',
-                            }}
-                          >
-                            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>
-                              TrainMate Assistant
-                            </span>
-                            {ts ? (
-                              <span
-                                className="num"
-                                style={{ fontSize: '11px', color: 'var(--ink-muted)' }}
-                              >
-                                {ts}
-                              </span>
-                            ) : null}
-                          </div>
-
-                          {msg.content && !showTyping ? (
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{
-                                minHeight: '28px',
-                                padding: '0 8px',
-                                fontSize: '11px',
-                                color: 'var(--ink-muted)',
-                              }}
-                              onClick={() => void handleCopyMessage(msg.id, msg.content)}
-                              aria-label="Copy assistant response"
-                            >
-                              {copiedMsgId === msg.id ? (
-                                <>
-                                  <Check size={12} strokeWidth={2} aria-hidden="true" />
-                                  <span>Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
-                                  <span>Copy</span>
-                                </>
-                              )}
-                            </button>
-                          ) : null}
-                        </div>
-
-                        {msg.tool_events && msg.tool_events.length > 0 ? (
-                          <ToolActivity events={msg.tool_events} />
-                        ) : null}
-
-                        {showTyping ? (
-                          <div className="typing-dots" aria-label="Assistant is thinking">
-                            <span />
-                            <span />
-                            <span />
-                          </div>
-                        ) : (
-                          <MarkdownContent content={msg.content} />
-                        )}
-
-                        {msg.cards && msg.cards.length > 0 ? (
-                          <div
-                            style={{
-                              width: '100%',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 'var(--space-2)',
-                            }}
-                          >
-                            {msg.cards.map((c, cIdx) => renderCard(c, cIdx))}
-                          </div>
-                        ) : null}
-
-                        {msg.pending_hitl ? (
-                          <div style={{ width: '100%', maxWidth: '580px' }}>
-                            <ConfirmationCard hitl={msg.pending_hitl} onDecide={handleConfirm} />
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                };
+                const renderRow = (msg: ChatMessage, idx: number) => (
+                  <ChatMessageRow
+                    key={msg.id}
+                    msg={msg}
+                    isStreamingRow={streaming && idx === messages.length - 1}
+                    wakingServer={wakingServer}
+                    userInitial={userInitial}
+                    isCopied={copiedMsgId === msg.id}
+                    onCopy={(id, text) => void handleCopyMessage(id, text)}
+                    renderCard={renderCard}
+                    onConfirm={handleConfirm}
+                  />
+                );
 
                 if (isVirtualized) {
                   return (
@@ -997,7 +1177,7 @@ export default function ChatWorkspace() {
                               paddingBottom: 'var(--space-4)',
                             }}
                           >
-                            {renderMessageRow(msg, vItem.index)}
+                            {renderRow(msg, vItem.index)}
                           </div>
                         );
                       })}
@@ -1005,7 +1185,7 @@ export default function ChatWorkspace() {
                   );
                 }
 
-                return messages.map((msg, idx) => renderMessageRow(msg, idx));
+                return messages.map((msg, idx) => renderRow(msg, idx));
               })()}
             </div>
           </div>

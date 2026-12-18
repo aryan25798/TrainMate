@@ -11,7 +11,7 @@ from typing import Any
 import jwt
 from jwt import InvalidTokenError
 
-from app.auth.models import CallerContext, Role
+from app.auth.models import CallerContext, normalize_role
 from app.config import Settings
 
 
@@ -79,9 +79,9 @@ def decode_access_token(token: str, settings: Settings) -> CallerContext:
 
     try:
         user_id = int(payload["sub"])
-        role = Role(str(payload["role"]))
+        role = normalize_role(str(payload["role"]))
         available_raw = payload.get("available_roles") or [role.value]
-        available_roles = tuple(Role(str(r)) for r in available_raw)
+        available_roles = tuple(normalize_role(str(r)) for r in available_raw)
         coach_id_raw = payload.get("coach_id")
         trainer_id_raw = payload.get("trainer_id")
         return CallerContext(

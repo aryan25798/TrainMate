@@ -54,15 +54,18 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    llm_routing_model: str = ""
+    llm_max_output_tokens: int = Field(default=1024, ge=128, le=8192)
     llm_timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_max_tokens_per_request: int = Field(default=4096, ge=256, le=32768)
     llm_daily_user_token_budget: int = Field(default=200000, ge=1000, le=10000000)
 
     # Agents & HITL
-    agent_max_turns: int = Field(default=8, ge=1, le=25)
-    agent_max_tool_depth: int = Field(default=6, ge=1, le=20)
+    agent_max_turns: int = Field(default=12, ge=1, le=30)
+    agent_max_tool_depth: int = Field(default=25, ge=1, le=40)
     hitl_ttl_seconds: int = Field(default=900, ge=60, le=86400)
+    checkpoint_keep_per_thread: int = Field(default=3, ge=1, le=20)
 
     # Email intake allowlist
     email_sender_allowlist: str = "aryan@gmail.com"

@@ -63,6 +63,24 @@ AUTH_DENIALS_TOTAL = Counter(
     "Authorization denials across API/Guardrail/Tool",
     ["layer"],
 )
+EVENT_LOOP_LAG_SECONDS = Gauge(
+    "tm_chatbot_event_loop_lag_seconds",
+    "Observed asyncio event loop scheduling lag in seconds",
+)
+DB_POOL_WAIT_SECONDS = Histogram(
+    "tm_chatbot_db_pool_wait_seconds",
+    "Time spent waiting to acquire a connection from the database pool",
+)
+DB_POOL_IN_USE = Gauge(
+    "tm_chatbot_db_pool_in_use",
+    "Number of database pool connections currently in use",
+    ["pool"],
+)
+SQL_STATEMENTS_PER_REQUEST = Histogram(
+    "tm_chatbot_sql_statements_per_request",
+    "SQL statements executed per request",
+    buckets=(1, 3, 5, 10, 15, 25, 40, 60, 100),
+)
 
 
 def render_metrics() -> tuple[bytes, str]:

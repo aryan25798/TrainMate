@@ -13,10 +13,12 @@ class AgentState(TypedDict, total=False):
     messages: list[dict[str, Any]]
     next_agent: str
     routing_reason: str
+    pending_tool_calls: list[dict[str, Any]]
     specialist_outputs: list[dict[str, Any]]
     tool_events: list[dict[str, Any]]
     cards: list[dict[str, Any]]
     pending_hitl: dict[str, Any] | None
+    existing_pending_hitl: dict[str, Any] | None
     turn_count: int
     tool_depth: int
     max_turns: int

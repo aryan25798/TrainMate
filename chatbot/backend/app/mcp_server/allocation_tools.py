@@ -6,7 +6,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 
-from app.allocation.scorer import evaluate_trainer, rank_evaluations
+from app.allocation.scorer import calculate_breakdown, evaluate_trainer, rank_evaluations
 from app.auth.models import CallerContext, Role
 from app.db import cohort_repo, notification_repo, trainer_repo
 from app.guardrail.policy import assert_cohort_read_access, assert_cohort_write_access
@@ -260,15 +260,24 @@ async def tool_override_trainer(
     cohort_input = row_to_cohort_input(cohort)
     prev_cnt = await cohort_repo.count_completed_cohorts_before(conn, args.new_trainer_id, cohort_input.start_date)
     ev = evaluate_trainer(row_to_trainer_input(new_trainer), cohort_input, prev_cnt)
+    bd = ev.breakdown or calculate_breakdown(row_to_trainer_input(new_trainer), cohort_input, prev_cnt)
+
+    # Admin super-user override bypasses automatic eligibility gates, recording warnings instead
+    warnings: list[str] = []
     if not ev.eligible:
-        return ToolExecutionResult(
-            ok=False,
-            tool_name="override_trainer",
-            error=ToolErrorModel(
-                code=ToolErrorCode.VALIDATION_ERROR,
-                message=f"Target trainer is not eligible: {ev.ineligibility_reason}",
-            ),
-        )
+        if bd.skill_score == 0:
+            warnings.append("No required skill matches")
+        if bd.availability_score == 0:
+            warnings.append(
+                f"Availability window ({new_trainer['available_from']} to {new_trainer['available_till']}) "
+                f"does not cover cohort dates ({cohort['start_date']} to {cohort['end_date']})"
+            )
+        if int(new_trainer["current_workload"]) >= int(new_trainer["max_workload"]):
+            warnings.append(
+                f"Workload at capacity ({new_trainer['current_workload']} of {new_trainer['max_workload']})"
+            )
+        if not warnings and ev.ineligibility_reason:
+            warnings.append(ev.ineligibility_reason)
 
     # 3. Adjust both trainers' workloads in the same transaction
     if old_trainer is not None and old_tid is not None:
@@ -276,13 +285,16 @@ async def tool_override_trainer(
     await trainer_repo.adjust_trainer_workload(conn, args.new_trainer_id, +1, caller.user_id)
 
     # 4. Update cohort with ADMIN_OVERRIDE
+    explanation = f"Manual Override: {reason}"
+    if warnings:
+        explanation = f"{explanation} | Warnings: {'; '.join(warnings)}"
     updated = await cohort_repo.update_cohort_allocation(
         conn,
         args.cohort_id,
         assigned_trainer_id=args.new_trainer_id,
         status="ASSIGNED",
-        allocation_score=ev.total_score,
-        allocation_explanation=f"Manual Override: {reason}",
+        allocation_score=bd.total_score,
+        allocation_explanation=explanation[:1000],
         allocation_type="ADMIN_OVERRIDE",
         updated_by=caller.user_id,
     )
@@ -318,7 +330,7 @@ async def tool_override_trainer(
     return ToolExecutionResult(
         ok=True,
         tool_name="override_trainer",
-        data={"cohort": serialized, "evaluation": evaluation_to_dict(ev)},
+        data={"cohort": serialized, "evaluation": evaluation_to_dict(ev), "warnings": warnings},
         cards=[
             {"type": "cohort", "cohort": serialized},
             {"type": "score_breakdown", "cohort_code": code, **evaluation_to_dict(ev)},

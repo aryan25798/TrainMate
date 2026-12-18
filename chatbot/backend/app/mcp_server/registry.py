@@ -1,10 +1,10 @@
-"""Central registry of all 23 MCP tools, schemas, descriptions, and handlers."""
+"""Central registry of all MCP tools, access pools, schemas, descriptions, and handlers."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from psycopg import AsyncConnection
 from pydantic import BaseModel
@@ -16,25 +16,41 @@ from app.mcp_server import (
     email_tools,
     notification_report_tools,
     trainer_tools,
+    user_tools,
+    utility_tools,
 )
 from app.mcp_server.schemas import (
+    CalculateDateInput,
     ChangeCohortStatusInput,
     CheckDuplicateCohortInput,
     CheckTrainerEligibilityInput,
     CreateCohortInput,
+    CreateNotificationInput,
+    CreateTrainerInput,
+    CreateUserInput,
     DeleteCohortInput,
+    DeleteCohortsInput,
+    DeleteNotificationInput,
+    DeleteTrainerInput,
+    DeleteUserInput,
     ExplainAllocationInput,
     GetAllocationSummaryInput,
     GetCohortInput,
+    GetCurrentDateInput,
     GetDashboardSummaryInput,
     GetTrainerCapacityInput,
     GetUnreadCountInput,
+    ListAuditLogsInput,
     ListNotificationsInput,
+    ListTrainersInput,
     ListUnprocessedEmailsInput,
+    ListUsersInput,
     MarkNotificationsReadInput,
+    OverrideCohortStatusInput,
     OverrideTrainerInput,
     ReallocateCohortInput,
     RecordSyncOutcomeInput,
+    ResetUserPasswordInput,
     RunAllocationInput,
     SearchCohortsInput,
     SearchTrainersInput,
@@ -42,6 +58,9 @@ from app.mcp_server.schemas import (
     SetTrainerAvailabilityInput,
     ToolExecutionResult,
     UpdateCohortInput,
+    UpdateCohortsInput,
+    UpdateTrainersInput,
+    UpdateUserInput,
 )
 
 ToolHandler = Callable[[AsyncConnection[dict[str, Any]], CallerContext, Any], Awaitable[ToolExecutionResult]]
@@ -54,6 +73,7 @@ class ToolSpec:
     input_model: type[BaseModel]
     handler: ToolHandler
     is_mutating: bool
+    access: Literal["read", "write"]
 
 
 TOOL_REGISTRY: dict[str, ToolSpec] = {
@@ -64,6 +84,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=SearchCohortsInput,
         handler=cohort_tools.tool_search_cohorts,
         is_mutating=False,
+        access="read",
     ),
     "get_cohort": ToolSpec(
         name="get_cohort",
@@ -71,6 +92,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=GetCohortInput,
         handler=cohort_tools.tool_get_cohort,
         is_mutating=False,
+        access="read",
     ),
     "create_cohort": ToolSpec(
         name="create_cohort",
@@ -78,6 +100,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=CreateCohortInput,
         handler=cohort_tools.tool_create_cohort,
         is_mutating=True,
+        access="write",
     ),
     "update_cohort": ToolSpec(
         name="update_cohort",
@@ -88,16 +111,40 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=UpdateCohortInput,
         handler=cohort_tools.tool_update_cohort,
         is_mutating=True,
+        access="write",
+    ),
+    "update_cohorts": ToolSpec(
+        name="update_cohorts",
+        description=(
+            "Bulk update 1 to 25 cohorts in one atomic transaction with explicit field values. "
+            "Requires confirmation and shows old -> new values for every row."
+        ),
+        input_model=UpdateCohortsInput,
+        handler=cohort_tools.tool_update_cohorts,
+        is_mutating=True,
+        access="write",
     ),
     "change_cohort_status": ToolSpec(
         name="change_cohort_status",
         description=(
-            "Manually change cohort status to ACTIVE, COMPLETED, or CANCELLED. "
+            "Coach manual status change to ACTIVE, COMPLETED, or CANCELLED. "
             "CANCELLED requires confirmation and releases the assigned trainer."
         ),
         input_model=ChangeCohortStatusInput,
         handler=cohort_tools.tool_change_cohort_status,
         is_mutating=True,
+        access="write",
+    ),
+    "override_cohort_status": ToolSpec(
+        name="override_cohort_status",
+        description=(
+            "Admin only. Override cohort status to any of the 7 statuses with a written reason. "
+            "Automatically releases trainers or enforces trainer_id on ASSIGNED."
+        ),
+        input_model=OverrideCohortStatusInput,
+        handler=cohort_tools.tool_override_cohort_status,
+        is_mutating=True,
+        access="write",
     ),
     "delete_cohort": ToolSpec(
         name="delete_cohort",
@@ -108,6 +155,18 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=DeleteCohortInput,
         handler=cohort_tools.tool_delete_cohort,
         is_mutating=True,
+        access="write",
+    ),
+    "delete_cohorts": ToolSpec(
+        name="delete_cohorts",
+        description=(
+            "Admin only (requires confirmation). Bulk delete 1 to 25 cohorts in one transaction, "
+            "releasing trainer workloads and removing linked notifications."
+        ),
+        input_model=DeleteCohortsInput,
+        handler=cohort_tools.tool_delete_cohorts,
+        is_mutating=True,
+        access="write",
     ),
     # Allocation tools
     "run_allocation": ToolSpec(
@@ -116,6 +175,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=RunAllocationInput,
         handler=allocation_tools.tool_run_allocation,
         is_mutating=True,
+        access="write",
     ),
     "explain_allocation": ToolSpec(
         name="explain_allocation",
@@ -123,6 +183,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=ExplainAllocationInput,
         handler=allocation_tools.tool_explain_allocation,
         is_mutating=False,
+        access="read",
     ),
     "reallocate_cohort": ToolSpec(
         name="reallocate_cohort",
@@ -130,16 +191,18 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=ReallocateCohortInput,
         handler=allocation_tools.tool_reallocate_cohort,
         is_mutating=True,
+        access="write",
     ),
     "override_trainer": ToolSpec(
         name="override_trainer",
         description=(
-            "Admin only (requires confirmation and written reason). "
-            "Manually assign a specific eligible trainer and adjust workloads atomically."
+            "Admin only (requires confirmation and written reason). Assign any existing trainer to any cohort, "
+            "bypassing automatic eligibility gates while surfacing skill/date/workload warnings."
         ),
         input_model=OverrideTrainerInput,
         handler=allocation_tools.tool_override_trainer,
         is_mutating=True,
+        access="write",
     ),
     # Trainer tools
     "search_trainers": ToolSpec(
@@ -148,6 +211,15 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=SearchTrainersInput,
         handler=trainer_tools.tool_search_trainers,
         is_mutating=False,
+        access="read",
+    ),
+    "list_trainers": ToolSpec(
+        name="list_trainers",
+        description="List all trainers visible to the caller with current dates, skills, workload, and version.",
+        input_model=ListTrainersInput,
+        handler=trainer_tools.tool_list_trainers,
+        is_mutating=False,
+        access="read",
     ),
     "get_trainer_capacity": ToolSpec(
         name="get_trainer_capacity",
@@ -155,6 +227,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=GetTrainerCapacityInput,
         handler=trainer_tools.tool_get_trainer_capacity,
         is_mutating=False,
+        access="read",
     ),
     "check_trainer_eligibility": ToolSpec(
         name="check_trainer_eligibility",
@@ -164,13 +237,86 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=CheckTrainerEligibilityInput,
         handler=trainer_tools.tool_check_trainer_eligibility,
         is_mutating=False,
+        access="read",
+    ),
+    "create_trainer": ToolSpec(
+        name="create_trainer",
+        description="Admin only. Create a new trainer user (bcrypt password) and trainer profile in one transaction.",
+        input_model=CreateTrainerInput,
+        handler=trainer_tools.tool_create_trainer,
+        is_mutating=True,
+        access="write",
+    ),
+    "update_trainers": ToolSpec(
+        name="update_trainers",
+        description=(
+            "Admin only (requires confirmation). Bulk update 1 to 25 trainers with explicit field values "
+            "(available_from, available_till, skill_set, experience_years, max_workload, name, email) "
+            "in one transaction."
+        ),
+        input_model=UpdateTrainersInput,
+        handler=trainer_tools.tool_update_trainers,
+        is_mutating=True,
+        access="write",
+    ),
+    "delete_trainer": ToolSpec(
+        name="delete_trainer",
+        description="Admin only (requires confirmation). Delete a trainer, unassign their cohorts, and notify coaches.",
+        input_model=DeleteTrainerInput,
+        handler=trainer_tools.tool_delete_trainer,
+        is_mutating=True,
+        access="write",
     ),
     "set_trainer_availability": ToolSpec(
         name="set_trainer_availability",
-        description="Admin only (requires confirmation). Update a trainer's availability status and date window.",
+        description=(
+            "Admin only (requires confirmation). Update a single trainer's availability status and date window."
+        ),
         input_model=SetTrainerAvailabilityInput,
         handler=trainer_tools.tool_set_trainer_availability,
         is_mutating=True,
+        access="write",
+    ),
+    # User management tools (Admin only)
+    "list_users": ToolSpec(
+        name="list_users",
+        description="Admin only. List user accounts (never returns password hashes).",
+        input_model=ListUsersInput,
+        handler=user_tools.tool_list_users,
+        is_mutating=False,
+        access="read",
+    ),
+    "create_user": ToolSpec(
+        name="create_user",
+        description="Admin only. Create a new user account with a bcrypt-hashed password.",
+        input_model=CreateUserInput,
+        handler=user_tools.tool_create_user,
+        is_mutating=True,
+        access="write",
+    ),
+    "update_user": ToolSpec(
+        name="update_user",
+        description="Admin only. Update user name, email, or role (role changes require confirmation).",
+        input_model=UpdateUserInput,
+        handler=user_tools.tool_update_user,
+        is_mutating=True,
+        access="write",
+    ),
+    "delete_user": ToolSpec(
+        name="delete_user",
+        description="Admin only (requires confirmation). Delete a user account (cannot delete self or last Admin).",
+        input_model=DeleteUserInput,
+        handler=user_tools.tool_delete_user,
+        is_mutating=True,
+        access="write",
+    ),
+    "reset_user_password": ToolSpec(
+        name="reset_user_password",
+        description="Admin only. Reset a user's password to a new bcrypt-hashed value.",
+        input_model=ResetUserPasswordInput,
+        handler=user_tools.tool_reset_user_password,
+        is_mutating=True,
+        access="write",
     ),
     # Email intake tools
     "list_unprocessed_emails": ToolSpec(
@@ -179,6 +325,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=ListUnprocessedEmailsInput,
         handler=email_tools.tool_list_unprocessed_emails,
         is_mutating=False,
+        access="read",
     ),
     "check_duplicate_cohort": ToolSpec(
         name="check_duplicate_cohort",
@@ -186,6 +333,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=CheckDuplicateCohortInput,
         handler=email_tools.tool_check_duplicate_cohort,
         is_mutating=False,
+        access="read",
     ),
     "record_sync_outcome": ToolSpec(
         name="record_sync_outcome",
@@ -193,6 +341,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=RecordSyncOutcomeInput,
         handler=email_tools.tool_record_sync_outcome,
         is_mutating=True,
+        access="write",
     ),
     "send_simulated_email": ToolSpec(
         name="send_simulated_email",
@@ -200,6 +349,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=SendSimulatedEmailInput,
         handler=email_tools.tool_send_simulated_email,
         is_mutating=True,
+        access="write",
     ),
     # Notifications & reporting tools
     "get_unread_count": ToolSpec(
@@ -208,6 +358,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=GetUnreadCountInput,
         handler=notification_report_tools.tool_get_unread_count,
         is_mutating=False,
+        access="read",
     ),
     "list_notifications": ToolSpec(
         name="list_notifications",
@@ -215,6 +366,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=ListNotificationsInput,
         handler=notification_report_tools.tool_list_notifications,
         is_mutating=False,
+        access="read",
     ),
     "mark_notifications_read": ToolSpec(
         name="mark_notifications_read",
@@ -222,6 +374,23 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=MarkNotificationsReadInput,
         handler=notification_report_tools.tool_mark_notifications_read,
         is_mutating=True,
+        access="write",
+    ),
+    "create_notification": ToolSpec(
+        name="create_notification",
+        description="Admin only. Create a notification for a specific user.",
+        input_model=CreateNotificationInput,
+        handler=notification_report_tools.tool_create_notification,
+        is_mutating=True,
+        access="write",
+    ),
+    "delete_notification": ToolSpec(
+        name="delete_notification",
+        description="Admin only. Delete a notification by notification_id.",
+        input_model=DeleteNotificationInput,
+        handler=notification_report_tools.tool_delete_notification,
+        is_mutating=True,
+        access="write",
     ),
     "get_dashboard_summary": ToolSpec(
         name="get_dashboard_summary",
@@ -229,6 +398,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=GetDashboardSummaryInput,
         handler=notification_report_tools.tool_get_dashboard_summary,
         is_mutating=False,
+        access="read",
     ),
     "get_allocation_summary": ToolSpec(
         name="get_allocation_summary",
@@ -236,5 +406,31 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         input_model=GetAllocationSummaryInput,
         handler=notification_report_tools.tool_get_allocation_summary,
         is_mutating=False,
+        access="read",
+    ),
+    "list_audit_logs": ToolSpec(
+        name="list_audit_logs",
+        description="Admin only. Read paginated audit log entries filtered by actor, tool, or date.",
+        input_model=ListAuditLogsInput,
+        handler=notification_report_tools.tool_list_audit_logs,
+        is_mutating=False,
+        access="read",
+    ),
+    # Utility date tools
+    "get_current_date": ToolSpec(
+        name="get_current_date",
+        description="Return the current UTC date (YYYY-MM-DD), weekday, and timestamp.",
+        input_model=GetCurrentDateInput,
+        handler=utility_tools.tool_get_current_date,
+        is_mutating=False,
+        access="read",
+    ),
+    "calculate_date": ToolSpec(
+        name="calculate_date",
+        description="Compute an exact calendar date by adding/subtracting days, months, or years from base_date.",
+        input_model=CalculateDateInput,
+        handler=utility_tools.tool_calculate_date,
+        is_mutating=False,
+        access="read",
     ),
 }

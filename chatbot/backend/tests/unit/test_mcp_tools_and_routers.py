@@ -476,6 +476,8 @@ async def test_auth_login_switch_role_health_metrics_and_routers(
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/ready")).status_code == 503
+        app.state.ready = True
         assert (await client.get("/ready")).status_code == 200
         assert (await client.get("/metrics")).status_code == 200
 

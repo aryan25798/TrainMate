@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import type { HITLRequest } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -92,6 +92,62 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
       >
         {hitl.consequence_summary}
       </p>
+
+      {hitl.warnings && hitl.warnings.length > 0 ? (
+        <div
+          role="note"
+          aria-label="Override warnings"
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: 'var(--space-2) var(--space-3)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--status-warn-bg)',
+            border: '1px solid var(--status-warn-border)',
+            color: 'var(--status-warn-fg)',
+            fontSize: 'var(--text-xs)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600 }}>
+            <AlertTriangle size={14} strokeWidth={2} aria-hidden="true" />
+            <span>Warnings</span>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: '18px' }}>
+            {hitl.warnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {hitl.preview_rows && hitl.preview_rows.length > 0 ? (
+        <div className="responsive-table-wrap" style={{ marginBottom: 'var(--space-3)' }}>
+          <table className="data-table" style={{ fontSize: 'var(--text-xs)' }}>
+            <thead>
+              <tr>
+                <th>Target</th>
+                <th>Field</th>
+                <th>Current</th>
+                <th>New</th>
+              </tr>
+            </thead>
+            <tbody>
+              {hitl.preview_rows.map((row, idx) => (
+                <tr key={`${row.target}-${row.field}-${idx}`}>
+                  <td style={{ fontWeight: 600 }}>{row.target}</td>
+                  <td className="mono">{row.field}</td>
+                  <td className="mono">{row.old_value}</td>
+                  <td className="mono" style={{ color: 'var(--brand)' }}>
+                    {row.new_value}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
 
       <div
         style={{

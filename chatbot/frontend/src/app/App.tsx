@@ -6,6 +6,7 @@ import { SignInPage } from '../features/auth/SignInPage';
 import { AuthProvider } from '../lib/auth';
 import { useAuth } from '../lib/authContext';
 import { ThemeProvider } from '../lib/theme';
+import { hasPermission } from '../lib/types';
 
 const ChatWorkspace = lazy(() => import('../features/chat/ChatWorkspace'));
 const CohortsPage = lazy(() => import('../features/cohorts/CohortsPage'));
@@ -15,6 +16,8 @@ const TrainerDetailPage = lazy(() => import('../features/trainers/TrainerDetailP
 const CoachInboxPage = lazy(() => import('../features/inbox/CoachInboxPage'));
 const AdminComposePage = lazy(() => import('../features/admin/AdminComposePage'));
 const NotificationsPage = lazy(() => import('../features/notifications/NotificationsPage'));
+const UsersPage = lazy(() => import('../features/admin/UsersPage'));
+const AuditLogPage = lazy(() => import('../features/admin/AuditLogPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -59,11 +62,29 @@ function AuthenticatedRoutes() {
           <Route path="/trainers/:trainerId" element={<TrainerDetailPage />} />
           <Route
             path="/inbox"
-            element={user.role === 'COACH' ? <CoachInboxPage /> : <Navigate to="/" replace />}
+            element={
+              hasPermission(user, 'email:sync') ? <CoachInboxPage /> : <Navigate to="/" replace />
+            }
           />
           <Route
             path="/compose-email"
-            element={user.role === 'ADMIN' ? <AdminComposePage /> : <Navigate to="/" replace />}
+            element={
+              hasPermission(user, 'email:send_simulated') ? (
+                <AdminComposePage />
+              ) : (
+                <Navigate to="/" replace />
+              )
+            }
+          />
+          <Route
+            path="/users"
+            element={hasPermission(user, 'user:read') ? <UsersPage /> : <Navigate to="/" replace />}
+          />
+          <Route
+            path="/audit"
+            element={
+              hasPermission(user, 'audit:read') ? <AuditLogPage /> : <Navigate to="/" replace />
+            }
           />
           <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />

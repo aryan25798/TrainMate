@@ -13,6 +13,14 @@ class Role(StrEnum):
     TRAINER = "TRAINER"
 
 
+def normalize_role(raw: str) -> Role:
+    """Normalize role claims (e.g., 'admin', 'ROLE_ADMIN') to a canonical Role enum."""
+    cleaned = str(raw).strip().upper()
+    if cleaned.startswith("ROLE_"):
+        cleaned = cleaned[5:]
+    return Role(cleaned)
+
+
 class CallerContext(BaseModel):
     """Server-verified caller identity derived solely from a verified JWT."""
 

@@ -10,13 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.dependencies import get_current_caller, get_db_manager, verify_csrf_double_submit
 from app.api.errors import ApiError
 from app.auth.jwt_service import create_access_token, generate_csrf_token, generate_refresh_token, hash_token
-from app.auth.models import CallerContext, Role
+from app.auth.models import CallerContext, Role, normalize_role
 from app.auth.passwords import verify_password
 from app.auth.rate_limiter import RateLimiter
 from app.config import Settings, get_settings
 from app.db import user_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction
+from app.guardrail.policy import get_permissions_for_role
 from app.observability.metrics import AUTH_DENIALS_TOTAL
 
 router = APIRouter(tags=["auth"])
@@ -41,6 +42,7 @@ class UserProfileResponse(BaseModel):
     available_roles: list[Role]
     coach_id: int | None
     trainer_id: int | None
+    permissions: list[str] = Field(default_factory=list)
 
 
 class AuthSessionResponse(BaseModel):
@@ -120,7 +122,7 @@ async def login(
     available_roles: tuple[Role, ...] = ()
     trainer_id: int | None = None
 
-    async with rls_transaction(db.app_pool, None, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+    async with rls_transaction(db.app_pool, None, set_chatbot_role=settings.db_set_chatbot_role, access="auth") as conn:
         candidates = await user_repo.find_users_by_identifier(conn, payload.identifier)
         for cand in candidates:
             if verify_password(payload.password, str(cand.get("password") or "")):
@@ -132,7 +134,7 @@ async def login(
             raise ApiError(401, "invalid_credentials", "Invalid login ID or password")
 
         user_id = int(matched_user["user_id"])
-        primary_role = Role(str(matched_user["role"]))
+        primary_role = normalize_role(str(matched_user["role"]))
         available_roles = await user_repo.get_user_roles(conn, user_id, primary_role.value)
         if primary_role == Role.TRAINER:
             trainer_id = await user_repo.get_trainer_id_for_user(conn, user_id)
@@ -168,6 +170,7 @@ async def login(
             available_roles=list(caller.available_roles),
             coach_id=caller.coach_id,
             trainer_id=caller.trainer_id,
+            permissions=get_permissions_for_role(caller.role),
         ),
     )
 
@@ -185,20 +188,20 @@ async def refresh_session(
         raise ApiError(401, "unauthorized", "Missing refresh session")
 
     token_digest = hash_token(raw_refresh)
-    async with rls_transaction(db.app_pool, None, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+    async with rls_transaction(db.app_pool, None, set_chatbot_role=settings.db_set_chatbot_role, access="auth") as conn:
         consumed = await user_repo.consume_refresh_token(conn, token_digest)
         if consumed is None:
             raise ApiError(401, "unauthorized", "Invalid or expired refresh session")
 
         user_id = int(consumed["user_id"])
-        active_role = Role(str(consumed["active_role"]))
+        active_role = normalize_role(str(consumed["active_role"]))
         user_row = await user_repo.get_user_by_id(conn, user_id)
         if user_row is None:
             raise ApiError(401, "unauthorized", "User account no longer exists")
 
         available_roles = await user_repo.get_user_roles(conn, user_id, str(user_row["role"]))
         if active_role not in available_roles:
-            active_role = Role(str(user_row["role"]))
+            active_role = normalize_role(str(user_row["role"]))
 
         trainer_id = await user_repo.get_trainer_id_for_user(conn, user_id) if active_role == Role.TRAINER else None
         caller = CallerContext(
@@ -231,6 +234,7 @@ async def refresh_session(
             available_roles=list(caller.available_roles),
             coach_id=caller.coach_id,
             trainer_id=caller.trainer_id,
+            permissions=get_permissions_for_role(caller.role),
         ),
     )
 
@@ -243,7 +247,9 @@ async def logout(
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> dict[str, bool]:
     assert db.app_pool is not None
-    async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="auth"
+    ) as conn:
         await user_repo.revoke_user_refresh_tokens(conn, caller.user_id)
     _clear_auth_cookies(response)
     return {"logged_out": True}
@@ -259,7 +265,9 @@ async def switch_role(
 ) -> AuthSessionResponse:
     """Switch active role strictly within server-granted roles (never client-supplied)."""
     assert db.app_pool is not None
-    async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="auth"
+    ) as conn:
         user_row = await user_repo.get_user_by_id(conn, caller.user_id)
         if user_row is None:
             raise ApiError(401, "unauthorized", "User account no longer exists")
@@ -300,6 +308,7 @@ async def switch_role(
             available_roles=list(new_caller.available_roles),
             coach_id=new_caller.coach_id,
             trainer_id=new_caller.trainer_id,
+            permissions=get_permissions_for_role(new_caller.role),
         ),
     )
 
@@ -314,4 +323,5 @@ async def current_profile(caller: CallerContext = Depends(get_current_caller)) -
         available_roles=list(caller.available_roles),
         coach_id=caller.coach_id,
         trainer_id=caller.trainer_id,
+        permissions=get_permissions_for_role(caller.role),
     )

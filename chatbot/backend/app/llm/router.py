@@ -20,6 +20,7 @@ from app.llm.gemini_provider import GeminiProvider
 from app.llm.openai_provider import OpenAIProvider
 from app.observability.logging import get_logger
 from app.observability.metrics import LLM_CALLS_TOTAL, LLM_LATENCY, LLM_TOKENS_TOTAL
+from app.observability.perf import ctx_perf, ctx_perf_node
 
 logger = get_logger(__name__)
 
@@ -134,6 +135,16 @@ class LLMRouter:
                     LLM_TOKENS_TOTAL.labels(provider=resp.provider, kind="prompt").inc(resp.usage.prompt_tokens)
                     LLM_TOKENS_TOTAL.labels(provider=resp.provider, kind="completion").inc(resp.usage.completion_tokens)
                     await self._budget.record(user_id, resp.usage.total_tokens)
+                    perf = ctx_perf.get()
+                    if perf is not None:
+                        perf.record_llm(
+                            node=ctx_perf_node.get(),
+                            provider=resp.provider,
+                            model=resp.model,
+                            latency_ms=resp.usage.latency_ms,
+                            prompt_tokens=resp.usage.prompt_tokens,
+                            completion_tokens=resp.usage.completion_tokens,
+                        )
                     logger.info(
                         "LLM call completed",
                         extra={
