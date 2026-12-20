@@ -23,32 +23,50 @@ export function HitlModal({ hitl, onClose, onResolved }: HitlModalProps) {
   if (!hitl) return null;
 
   return (
-    <div className="dialog-backdrop" role="dialog" aria-modal="true" aria-label={hitl.action_name}>
-      <div className="dialog-sheet">
-        <div className="dialog-header">
-          <h2 style={{ margin: 0, fontSize: 'var(--text-base)' }}>{hitl.action_name}</h2>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon"
-            aria-label="Close confirmation dialog"
-            onClick={onClose}
-          >
-            <X size={18} strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-        <div className="dialog-body">
-          <ConfirmationCard
-            hitl={hitl}
-            onDecide={async (hitlId, threadId, decision) => {
-              const res = await confirmHitlRequest({
-                hitl_id: hitlId,
-                thread_id: threadId,
-                decision,
-              });
-              onResolved(res.status);
-            }}
-          />
-        </div>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={hitl.action_name}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 80,
+        background: 'rgba(4, 9, 17, 0.65)',
+        backdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 'var(--space-4)',
+      }}
+    >
+      <div style={{ width: '100%', maxWidth: '540px', position: 'relative' }}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          aria-label="Close confirmation dialog"
+          onClick={onClose}
+          style={{
+            position: 'absolute',
+            top: '8px',
+            right: '8px',
+            minHeight: '32px',
+            padding: '0 8px',
+            zIndex: 2,
+          }}
+        >
+          <X size={16} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <ConfirmationCard
+          hitl={hitl}
+          onDecide={async (hitlId, threadId, decision) => {
+            const res = await confirmHitlRequest({
+              hitl_id: hitlId,
+              thread_id: threadId,
+              decision,
+            });
+            onResolved(res.status);
+          }}
+        />
       </div>
     </div>
   );

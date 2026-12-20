@@ -1,24 +1,17 @@
-/* TrainMate Operations — Single Design Tokens File */
-
 :root {
-  /* Typography: IBM Plex Sans (400, 600) + JetBrains Mono (400) */
-  --font-sans:
-    'IBM Plex Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  /* Typography */
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Strict Type Scale: 12, 14, 16, 20, 28px */
+  /* Strict Type Scale: 12, 14, 16, 20, 24px */
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-base: 1rem;
   --text-lg: 1.25rem;
-  --text-xl: 1.75rem;
-  --text-2xl: 1.75rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.5rem;
 
-  /* Weights (2 weights only) */
-  --weight-regular: 400;
-  --weight-semibold: 600;
-
-  /* Spacing Scale (4px / 8px steps) */
+  /* Spacing Scale */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -27,133 +20,25 @@
   --space-6: 1.5rem;
   --space-8: 2rem;
 
-  /* Radii (2 radii only) */
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  /* Radii & Subtle Elevation */
+  --radius-sm: 4px;
+  --radius-md: 6px;
   --radius-lg: 10px;
-  --radius-xl: 10px;
+  --radius-xl: 14px;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.34);
 
-  /* Motion (short & functional) */
+  /* Motion */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --duration-fast: 120ms;
-  --duration-normal: 160ms;
+  --duration-fast: 150ms;
+  --duration-normal: 200ms;
 
-  /* Shell Dimensions & Visual Viewport Fallback */
-  --app-height: 100dvh;
-  --vv-offset-top: 0px;
+  /* Shell Dimensions */
   --touch-min: 44px;
-  --sidebar-expanded: 260px;
-  --sidebar-collapsed: 64px;
-  --context-panel-width: 340px;
-  --header-height: 52px;
-  --chat-max-width: 760px;
-  --page-max-width: 1200px;
-
-  /* Scrollbars */
-  --scrollbar-size: 6px;
-  --scrollbar-track: transparent;
-}
-
-:root,
-[data-theme='light'] {
-  color-scheme: light;
-
-  /* Neutrals (warm off-white canvas, crisp white surfaces) */
-  --bg-canvas: #f7f7f5;
-  --bg-surface: #ffffff;
-  --bg-elevated: #ffffff;
-  --bg-subtle: #eeeeea;
-  --bg-hover: #e8e8e3;
-  --bg-backdrop: rgba(17, 18, 20, 0.45);
-
-  --border-subtle: #e2e2dc;
-  --border-default: #cfcfc7;
-
-  --ink-primary: #181a1b;
-  --ink-secondary: #4e5350;
-  --ink-muted: #5d635f;
-  --ink-on-brand: #ffffff;
-
-  /* Single Accent: Forest Teal */
-  --brand: #0f6e56;
-  --brand-hover: #0b5744;
-  --brand-soft: #e6f2ee;
-
-  /* Status Colors (always paired with text/icon) */
-  --status-success-fg: #146c43;
-  --status-success-bg: #e7f4ed;
-  --status-success-border: #b3dfc7;
-
-  --status-warning-fg: #8c5200;
-  --status-warning-bg: #fdf2e0;
-  --status-warning-border: #e9c98f;
-
-  --status-danger-fg: #b42318;
-  --status-danger-bg: #fceae8;
-  --status-danger-border: #ebb3ad;
-
-  --status-info-fg: #1d4ed8;
-  --status-info-bg: #ebf1fe;
-  --status-info-border: #b9cef8;
-
-  /* Legacy alias for existing warn token references */
-  --status-warn-fg: var(--status-warning-fg);
-  --status-warn-bg: var(--status-warning-bg);
-  --status-warn-border: var(--status-warning-border);
-
-  --focus-ring: #0f6e56;
-  --scrollbar-thumb: #c4c4bc;
-  --scrollbar-thumb-hover: #9f9f96;
-}
-
-[data-theme='dark'] {
-  color-scheme: dark;
-
-  /* Neutrals (muted charcoal, zero blue tint) */
-  --bg-canvas: #111214;
-  --bg-surface: #181a1d;
-  --bg-elevated: #202327;
-  --bg-subtle: #202327;
-  --bg-hover: #282c31;
-  --bg-backdrop: rgba(0, 0, 0, 0.62);
-
-  --border-subtle: #2a2e34;
-  --border-default: #3a3f47;
-
-  --ink-primary: #eceeed;
-  --ink-secondary: #b0b5b2;
-  --ink-muted: #939a96;
-  --ink-on-brand: #062119;
-
-  /* Single Accent: Forest Teal (high-contrast dark variant) */
-  --brand: #34b892;
-  --brand-hover: #4cc8a5;
-  --brand-soft: #172a24;
-
-  /* Status Colors (always paired with text/icon) */
-  --status-success-fg: #5cd494;
-  --status-success-bg: #142a1f;
-  --status-success-border: #25543c;
-
-  --status-warning-fg: #f4b860;
-  --status-warning-bg: #2c2112;
-  --status-warning-border: #59411f;
-
-  --status-danger-fg: #f58b82;
-  --status-danger-bg: #2d1816;
-  --status-danger-border: #5c2d28;
-
-  --status-info-fg: #7cb0ff;
-  --status-info-bg: #152236;
-  --status-info-border: #2a4670;
-
-  --status-warn-fg: var(--status-warning-fg);
-  --status-warn-bg: var(--status-warning-bg);
-  --status-warn-border: var(--status-warning-border);
-
-  --focus-ring: #34b892;
-  --scrollbar-thumb: #3c4148;
-  --scrollbar-thumb-hover: #565d67;
+  --sidebar-expanded: 256px;
+  --sidebar-collapsed: 68px;
+  --context-panel-width: 312px;
+  --header-height: 56px;
 }
 
 @media (prefers-reduced-motion: reduce) {

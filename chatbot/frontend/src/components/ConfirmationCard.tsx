@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import type { HITLRequest } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
@@ -70,10 +70,11 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
             display: 'flex',
             alignItems: 'center',
             gap: 'var(--space-2)',
-            fontWeight: 'var(--weight-semibold)',
+            fontWeight: 700,
             fontSize: 'var(--text-sm)',
           }}
         >
+          <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
           <span>{hitl.action_name}</span>
         </div>
         <StatusBadge
@@ -84,7 +85,7 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
       <p
         style={{
           margin: '0 0 var(--space-2)',
-          fontSize: 'var(--text-sm)',
+          fontSize: 'var(--text-xs)',
           color: 'var(--ink-secondary)',
           lineHeight: 1.5,
         }}

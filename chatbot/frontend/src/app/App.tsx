@@ -7,7 +7,6 @@ import { AuthProvider } from '../lib/auth';
 import { useAuth } from '../lib/authContext';
 import { ThemeProvider } from '../lib/theme';
 import { hasPermission } from '../lib/types';
-import { useVisualViewport } from '../lib/useVisualViewport';
 
 const ChatWorkspace = lazy(() => import('../features/chat/ChatWorkspace'));
 const CohortsPage = lazy(() => import('../features/cohorts/CohortsPage'));
@@ -96,7 +95,6 @@ function AuthenticatedRoutes() {
 }
 
 export function App() {
-  useVisualViewport();
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>

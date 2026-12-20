@@ -1,6 +1,18 @@
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, Check, Copy, PanelRight, RotateCcw, Square } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  Menu,
+  Moon,
+  PanelRight,
+  Plus,
+  RotateCcw,
+  Square,
+  Sun,
+} from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -13,7 +25,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CohortCard } from '../../components/CohortCard';
 import { CohortResultList } from '../../components/CohortResultList';
 import { ConfirmationCard } from '../../components/ConfirmationCard';
@@ -23,9 +35,11 @@ import { ScoreBreakdownCard } from '../../components/ScoreBreakdownCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { ToolActivity } from '../../components/ToolActivity';
 import { TrainerCard } from '../../components/TrainerCard';
+import { TrainMateLogo } from '../../components/TrainMateLogo';
 import { confirmHitlRequest, fetchHistory, streamChatTurn } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { useShell } from '../../lib/shellContext';
+import { useTheme } from '../../lib/themeContext';
 import type {
   CardData,
   ChatMessage,
@@ -74,29 +88,13 @@ function makeId(): string {
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function formatDayLabel(iso?: string): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  const now = new Date();
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate();
-  if (sameDay(d, now)) return 'Today';
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (sameDay(d, yesterday)) return 'Yesterday';
-  return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
 const INSIGHTS_STORAGE_KEY = 'tm_insights_collapsed';
 
 interface ChatMessageRowProps {
   msg: ChatMessage;
-  dayLabel?: string | null;
   isStreamingRow: boolean;
   wakingServer: boolean;
+  userInitial: string;
   isCopied: boolean;
   onCopy: (id: string, text: string) => void;
   renderCard: (card: CardData, idx: number) => ReactNode;
@@ -105,110 +103,183 @@ interface ChatMessageRowProps {
 
 const ChatMessageRow = memo(function ChatMessageRow({
   msg,
-  dayLabel,
   isStreamingRow,
   wakingServer,
+  userInitial,
   isCopied,
   onCopy,
   renderCard,
   onConfirm,
 }: ChatMessageRowProps) {
   const showTyping = isStreamingRow && msg.role === 'assistant' && !msg.content;
-  const exactTime = formatMessageTime(msg.created_at);
+  const ts = formatMessageTime(msg.created_at);
 
-  return (
-    <>
-      {dayLabel ? (
-        <div className="day-separator" role="separator" aria-label={dayLabel}>
-          <span>{dayLabel}</span>
-        </div>
-      ) : null}
-
-      {msg.role === 'user' ? (
-        <div className="msg-row-user" data-testid="chat-message-row" title={exactTime || undefined}>
-          <div className="msg-bubble-user">{msg.content}</div>
-        </div>
-      ) : msg.role === 'system' ? (
-        <div className="msg-system" data-testid="chat-message-row" title={exactTime || undefined}>
-          {msg.content}
-        </div>
-      ) : (
-        <div
-          className="msg-row-assistant"
-          data-testid="chat-message-row"
-          title={exactTime || undefined}
-        >
-          {msg.tool_events && msg.tool_events.length > 0 ? (
-            <ToolActivity events={msg.tool_events} />
-          ) : null}
-
-          <div className="msg-assistant-content">
-            {showTyping ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                <div className="typing-dots" aria-label="Assistant is thinking">
-                  <span />
-                  <span />
-                  <span />
-                </div>
-                {wakingServer ? (
-                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>
-                    Waking server...
-                  </span>
-                ) : null}
-              </div>
-            ) : isStreamingRow ? (
-              <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
-            ) : (
-              <MarkdownContent content={msg.content} />
-            )}
-          </div>
-
-          {msg.cards && msg.cards.length > 0 ? (
+  if (msg.role === 'user') {
+    return (
+      <div className="msg-row-user" data-testid="chat-message-row">
+        <div className="msg-bubble-user">
+          <div>{msg.content}</div>
+          {ts ? (
             <div
+              className="num"
               style={{
-                width: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 'var(--space-2)',
+                fontSize: '11px',
+                color: 'var(--ink-muted)',
+                textAlign: 'right',
+                marginTop: '4px',
               }}
             >
-              {msg.cards.map((c, cIdx) => renderCard(c, cIdx))}
-            </div>
-          ) : null}
-
-          {msg.pending_hitl ? (
-            <div style={{ width: '100%', maxWidth: '580px' }}>
-              <ConfirmationCard hitl={msg.pending_hitl} onDecide={onConfirm} />
-            </div>
-          ) : null}
-
-          {msg.content && !showTyping ? (
-            <div className="msg-actions">
-              <button
-                type="button"
-                className="msg-copy-btn"
-                onClick={() => onCopy(msg.id, msg.content)}
-                aria-label={isCopied ? 'Copied' : 'Copy message'}
-                title={isCopied ? 'Copied' : 'Copy message'}
-              >
-                {isCopied ? (
-                  <Check size={15} strokeWidth={1.75} aria-hidden="true" />
-                ) : (
-                  <Copy size={15} strokeWidth={1.75} aria-hidden="true" />
-                )}
-              </button>
+              {ts}
             </div>
           ) : null}
         </div>
-      )}
-    </>
+        <span
+          aria-hidden="true"
+          style={{
+            width: '28px',
+            height: '28px',
+            borderRadius: '50%',
+            background: 'var(--brand)',
+            color: 'var(--ink-on-brand)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '12px',
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          {userInitial}
+        </span>
+      </div>
+    );
+  }
+
+  if (msg.role === 'system') {
+    return (
+      <div
+        data-testid="chat-message-row"
+        style={{
+          fontSize: 'var(--text-xs)',
+          color: 'var(--ink-secondary)',
+          padding: '6px 12px',
+          background: 'var(--bg-subtle)',
+          borderRadius: 'var(--radius-md)',
+          alignSelf: 'flex-start',
+        }}
+      >
+        {msg.content}
+      </div>
+    );
+  }
+
+  return (
+    <div className="msg-row-assistant" data-testid="chat-message-row">
+      <TrainMateLogo compact size={28} />
+      <div className="msg-bubble-assistant">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 'var(--space-3)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: 'var(--space-2)',
+            }}
+          >
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>TrainMate Assistant</span>
+            {ts ? (
+              <span className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
+                {ts}
+              </span>
+            ) : null}
+          </div>
+
+          {msg.content && !showTyping ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{
+                minHeight: '28px',
+                padding: '0 8px',
+                fontSize: '11px',
+                color: 'var(--ink-muted)',
+              }}
+              onClick={() => onCopy(msg.id, msg.content)}
+              aria-label="Copy assistant response"
+            >
+              {isCopied ? (
+                <>
+                  <Check size={12} strokeWidth={2} aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          ) : null}
+        </div>
+
+        {msg.tool_events && msg.tool_events.length > 0 ? (
+          <ToolActivity events={msg.tool_events} />
+        ) : null}
+
+        {showTyping ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+            <div className="typing-dots" aria-label="Assistant is thinking">
+              <span />
+              <span />
+              <span />
+            </div>
+            {wakingServer ? (
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
+                Waking up server...
+              </span>
+            ) : null}
+          </div>
+        ) : isStreamingRow ? (
+          <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>{msg.content}</div>
+        ) : (
+          <MarkdownContent content={msg.content} />
+        )}
+
+        {msg.cards && msg.cards.length > 0 ? (
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--space-2)',
+            }}
+          >
+            {msg.cards.map((c, cIdx) => renderCard(c, cIdx))}
+          </div>
+        ) : null}
+
+        {msg.pending_hitl ? (
+          <div style={{ width: '100%', maxWidth: '580px' }}>
+            <ConfirmationCard hitl={msg.pending_hitl} onDecide={onConfirm} />
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 });
 
 export default function ChatWorkspace() {
   const { user } = useAuth();
-  const { online } = useShell();
+  const { openMobileSidebar, online } = useShell();
+  const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const urlThread = searchParams.get('thread');
@@ -226,8 +297,8 @@ export default function ChatWorkspace() {
   );
   const [contextOpen, setContextOpen] = useState(false);
   const [insightsCollapsed, setInsightsCollapsed] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    return window.localStorage.getItem(INSIGHTS_STORAGE_KEY) !== 'false';
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(INSIGHTS_STORAGE_KEY) === 'true';
   });
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -404,27 +475,13 @@ export default function ChatWorkspace() {
     }
   }, [threadId, hasOlder, oldestCursor, loadingOlder]);
 
-  // Auto-grow textarea height smoothly up to 40% of visible viewport height
+  // Auto-grow textarea height smoothly
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const vh = window.visualViewport?.height ?? window.innerHeight;
-    const maxPx = Math.max(96, Math.floor(vh * 0.4));
-    el.style.height = `${Math.min(el.scrollHeight, maxPx)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
-
-  // Keep latest message in view when mobile keyboard shrinks visual viewport
-  useEffect(() => {
-    const onResize = () => {
-      const el = scrollRef.current;
-      if (el && nearBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
-      }
-    };
-    window.addEventListener('tm:viewport-resize', onResize);
-    return () => window.removeEventListener('tm:viewport-resize', onResize);
-  }, []);
 
   // Smart auto-scroll + load older messages when scrolling near top
   const handleScroll = useCallback(() => {
@@ -833,258 +890,423 @@ export default function ChatWorkspace() {
     return null;
   };
 
+  const userInitial = (user?.name?.[0] ?? 'U').toUpperCase();
+
   return (
     <div className="chat-stage">
-      <div className="chat-panel">
-        <div className="chat-panel-header">
-          <div className="chat-panel-header-title">
-            <span
-              className="chat-status-dot"
-              aria-hidden="true"
-              style={{ background: online ? 'var(--brand)' : 'var(--status-warning-fg)' }}
-              title={online ? 'Online' : 'Offline'}
-            />
-            <span className="truncate">Chat</span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => {
-                if (window.innerWidth >= 1024) {
-                  toggleInsightsCollapsed();
-                } else {
-                  setContextOpen(true);
-                }
-              }}
-              aria-label="Toggle details panel"
-            >
-              <PanelRight size={17} strokeWidth={1.75} aria-hidden="true" />
-              <span>Details</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Scrollable Conversation Area */}
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          className="chat-scroll"
-          aria-live="polite"
-          aria-busy={streaming}
-        >
-          <div className="chat-inner">
-            {historyQuery.isLoading ? (
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
-                Loading conversation...
-              </div>
-            ) : null}
-
-            {/* Quiet Empty State (no logo, no hero marketing copy) */}
-            {messages.length === 0 && !historyQuery.isLoading ? (
-              <section className="chat-empty">
-                <h1 className="chat-empty-heading">Ask about cohorts, trainers, or allocations.</h1>
-                <div className="chat-suggestions">
-                  {roleSuggestions.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      className="chat-suggestion-btn"
-                      onClick={() => void sendMessage(prompt)}
-                    >
-                      {prompt}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-
-            {/* Older messages loader / error */}
-            {hasOlder || loadingOlder || loadOlderError ? (
-              <div style={{ display: 'flex', justifyContent: 'center' }}>
-                {loadOlderError ? (
-                  <button type="button" className="btn" onClick={() => void loadOlderMessages()}>
-                    Retry older messages
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={loadingOlder}
-                    onClick={() => void loadOlderMessages()}
-                  >
-                    {loadingOlder ? 'Loading...' : 'Load older messages'}
-                  </button>
-                )}
-              </div>
-            ) : null}
-
-            {/* Conversation Turns with Day Separators */}
-            {(() => {
-              const dayLabels = messages.map((m, i) => {
-                const curr = formatDayLabel(m.created_at);
-                if (!curr) return null;
-                const prev = i > 0 ? formatDayLabel(messages[i - 1]?.created_at) : null;
-                return curr !== prev ? curr : null;
-              });
-
-              const renderRow = (msg: ChatMessage, idx: number) => (
-                <ChatMessageRow
-                  key={msg.id}
-                  msg={msg}
-                  dayLabel={dayLabels[idx]}
-                  isStreamingRow={streaming && idx === messages.length - 1}
-                  wakingServer={wakingServer}
-                  isCopied={copiedMsgId === msg.id}
-                  onCopy={(id, text) => void handleCopyMessage(id, text)}
-                  renderCard={renderCard}
-                  onConfirm={handleConfirm}
-                />
-              );
-
-              if (isVirtualized) {
-                return (
-                  <div
-                    style={{
-                      height: `${virtualizer.getTotalSize()}px`,
-                      width: '100%',
-                      position: 'relative',
-                    }}
-                  >
-                    {virtualizer.getVirtualItems().map((vItem) => {
-                      const msg = messages[vItem.index];
-                      if (!msg) return null;
-                      return (
-                        <div
-                          key={vItem.key}
-                          data-index={vItem.index}
-                          ref={virtualizer.measureElement}
-                          style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            width: '100%',
-                            transform: `translateY(${vItem.start}px)`,
-                            paddingBottom: 'var(--space-4)',
-                          }}
-                        >
-                          {renderRow(msg, vItem.index)}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              }
-
-              return messages.map((msg, idx) => renderRow(msg, idx));
-            })()}
-          </div>
-        </div>
-
-        {/* Scroll to Bottom Button */}
-        {showScrollBottom ? (
-          <button
-            type="button"
-            className="scroll-bottom-btn"
-            onClick={scrollToBottom}
-            aria-label="Scroll to latest message"
-          >
-            <ArrowDown size={14} strokeWidth={2} aria-hidden="true" />
-            <span>Latest</span>
-          </button>
-        ) : null}
-
-        {/* Stream Error Banner with Retry */}
-        {streamError ? (
-          <div style={{ padding: '0 var(--space-3) var(--space-2)' }}>
+      <div className="chat-workspace-grid">
+        {/* Center Floating Liquid Glass Chat Panel */}
+        <div className="chat-panel">
+          <div className="chat-panel-header">
             <div
-              role="alert"
-              style={{
-                maxWidth: '820px',
-                margin: '0 auto',
-                padding: 'var(--space-2) var(--space-3)',
-                borderRadius: 'var(--radius-md)',
-                background: 'var(--status-danger-bg)',
-                color: 'var(--status-danger-fg)',
-                border: '1px solid var(--status-danger-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 'var(--space-2)',
-                fontSize: 'var(--text-xs)',
-              }}
+              style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0 }}
             >
-              <span>{streamError}</span>
-              {lastFailedSend ? (
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ minHeight: '36px', padding: '0 10px' }}
-                  onClick={() => void sendMessage(lastFailedSend.message, lastFailedSend.key)}
-                >
-                  <RotateCcw size={14} strokeWidth={1.75} />
-                  <span>Retry</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Bottom Message Composer */}
-        <form onSubmit={handleFormSubmit} className="composer-bar">
-          <div className="composer-inner">
-            <label htmlFor="chat-input" className="sr-only">
-              Message
-            </label>
-            <textarea
-              ref={textareaRef}
-              id="chat-input"
-              rows={1}
-              className="composer-textarea"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Message..."
-              enterKeyHint="send"
-              autoComplete="off"
-              maxLength={4000}
-            />
-            {streaming ? (
               <button
                 type="button"
-                className="composer-action-btn composer-stop-btn"
-                onClick={handleStop}
-                aria-label="Stop generating"
-                title="Stop generating"
+                className="btn btn-ghost mobile-menu-btn"
+                style={{ width: '44px', padding: 0, flexShrink: 0 }}
+                onClick={openMobileSidebar}
+                aria-label="Open navigation menu"
               >
-                <Square size={14} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+                <Menu size={18} strokeWidth={1.75} />
               </button>
-            ) : (
-              <button
-                type="submit"
-                className="composer-action-btn composer-send-btn"
-                disabled={!draft.trim()}
-                aria-label="Send message"
-                title="Send message"
-              >
-                <ArrowUp size={18} strokeWidth={2} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </form>
-      </div>
+              <TrainMateLogo compact size={32} />
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+                >
+                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>
+                    TrainMate Assistant
+                  </span>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: 'var(--text-xs)',
+                      color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
+                      }}
+                    />
+                    <span>{online ? 'Online' : 'Offline'}</span>
+                  </span>
+                </div>
+                <div
+                  className="truncate"
+                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}
+                >
+                  Operations copilot for cohorts, trainers &amp; allocations
+                </div>
+              </div>
+            </div>
 
-      <InsightsPanel
-        collapsed={insightsCollapsed}
-        sheetOpen={contextOpen}
-        onToggleCollapse={toggleInsightsCollapsed}
-        onCloseSheet={() => setContextOpen(false)}
-        activeBreakdownCard={activeBreakdownCard}
-        activeHitl={activeHitl}
-        onConfirmHitl={handleConfirm}
-        onQuickPrompt={(p) => void sendMessage(p)}
-      />
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 'var(--space-2)',
+                flexWrap: 'wrap',
+              }}
+            >
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                onClick={() => navigate(`/?new=${Date.now()}`)}
+              >
+                <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                <span>New Chat</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                onClick={() => {
+                  if (window.innerWidth >= 1200) {
+                    toggleInsightsCollapsed();
+                  } else {
+                    setContextOpen(true);
+                  }
+                }}
+                aria-label="Toggle insights panel"
+              >
+                <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>Insights</span>
+              </button>
+              {user ? (
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '4px 9px',
+                    borderRadius: '999px',
+                    background: 'var(--glass-secondary)',
+                    border: '1px solid var(--glass-border)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  {user.role}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={theme === 'dark'}
+                className="theme-pill-switch"
+                onClick={toggleTheme}
+                title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              >
+                {theme === 'light' ? (
+                  <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Conversation Area */}
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            className="chat-scroll"
+            aria-live="polite"
+            aria-busy={streaming}
+          >
+            <div className="chat-inner">
+              {historyQuery.isLoading ? (
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                  Loading conversation...
+                </div>
+              ) : null}
+
+              {/* Centered Welcome Screen */}
+              {messages.length === 0 && !historyQuery.isLoading ? (
+                <section
+                  style={{
+                    minHeight: 'clamp(280px, 52vh, 520px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    gap: 'var(--space-4)',
+                    maxWidth: '580px',
+                    margin: '0 auto',
+                    padding: 'var(--space-6) var(--space-2)',
+                  }}
+                >
+                  <TrainMateLogo compact size={48} />
+                  <div>
+                    <h1
+                      style={{
+                        margin: '0 0 8px',
+                        fontSize: 'var(--text-xl)',
+                        fontWeight: 700,
+                        letterSpacing: '-0.02em',
+                      }}
+                    >
+                      Hello! Welcome to TrainMate.
+                    </h1>
+                    <p
+                      style={{
+                        margin: 0,
+                        fontSize: 'var(--text-sm)',
+                        color: 'var(--ink-secondary)',
+                      }}
+                    >
+                      Your operations assistant is ready. What would you like to manage today?
+                    </p>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'center',
+                      gap: 'var(--space-2)',
+                      marginTop: 'var(--space-1)',
+                    }}
+                  >
+                    {roleSuggestions.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        className="btn"
+                        style={{
+                          minHeight: '44px',
+                          fontSize: 'var(--text-xs)',
+                          borderRadius: 'var(--radius-lg)',
+                          background: 'var(--glass-bg-elevated)',
+                          borderColor: 'var(--glass-border)',
+                        }}
+                        onClick={() => void sendMessage(prompt)}
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Older messages loader / error */}
+              {hasOlder || loadingOlder || loadOlderError ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'center',
+                    marginBottom: 'var(--space-2)',
+                  }}
+                >
+                  {loadOlderError ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ minHeight: '32px', fontSize: 'var(--text-xs)' }}
+                      onClick={() => void loadOlderMessages()}
+                    >
+                      Retry loading older messages
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={loadingOlder}
+                      style={{
+                        minHeight: '32px',
+                        fontSize: 'var(--text-xs)',
+                        color: 'var(--ink-secondary)',
+                      }}
+                      onClick={() => void loadOlderMessages()}
+                    >
+                      {loadingOlder ? 'Loading older messages...' : 'Load older messages'}
+                    </button>
+                  )}
+                </div>
+              ) : null}
+
+              {/* Conversation Turns */}
+              {(() => {
+                const renderRow = (msg: ChatMessage, idx: number) => (
+                  <ChatMessageRow
+                    key={msg.id}
+                    msg={msg}
+                    isStreamingRow={streaming && idx === messages.length - 1}
+                    wakingServer={wakingServer}
+                    userInitial={userInitial}
+                    isCopied={copiedMsgId === msg.id}
+                    onCopy={(id, text) => void handleCopyMessage(id, text)}
+                    renderCard={renderCard}
+                    onConfirm={handleConfirm}
+                  />
+                );
+
+                if (isVirtualized) {
+                  return (
+                    <div
+                      style={{
+                        height: `${virtualizer.getTotalSize()}px`,
+                        width: '100%',
+                        position: 'relative',
+                      }}
+                    >
+                      {virtualizer.getVirtualItems().map((vItem) => {
+                        const msg = messages[vItem.index];
+                        if (!msg) return null;
+                        return (
+                          <div
+                            key={vItem.key}
+                            data-index={vItem.index}
+                            ref={virtualizer.measureElement}
+                            style={{
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                              width: '100%',
+                              transform: `translateY(${vItem.start}px)`,
+                              paddingBottom: 'var(--space-4)',
+                            }}
+                          >
+                            {renderRow(msg, vItem.index)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+
+                return messages.map((msg, idx) => renderRow(msg, idx));
+              })()}
+            </div>
+          </div>
+
+          {/* Scroll to Bottom Button */}
+          {showScrollBottom ? (
+            <button
+              type="button"
+              className="scroll-bottom-btn"
+              onClick={scrollToBottom}
+              aria-label="Scroll to latest message"
+            >
+              <ArrowDown size={14} strokeWidth={2} aria-hidden="true" />
+              <span>Latest</span>
+            </button>
+          ) : null}
+
+          {/* Stream Error Banner with Retry */}
+          {streamError ? (
+            <div style={{ padding: '0 var(--space-3) var(--space-2)' }}>
+              <div
+                role="alert"
+                style={{
+                  maxWidth: '820px',
+                  margin: '0 auto',
+                  padding: 'var(--space-2) var(--space-3)',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--status-danger-bg)',
+                  color: 'var(--status-danger-fg)',
+                  border: '1px solid var(--status-danger-border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 'var(--space-2)',
+                  fontSize: 'var(--text-xs)',
+                }}
+              >
+                <span>{streamError}</span>
+                {lastFailedSend ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: '36px', padding: '0 10px' }}
+                    onClick={() => void sendMessage(lastFailedSend.message, lastFailedSend.key)}
+                  >
+                    <RotateCcw size={14} strokeWidth={1.75} />
+                    <span>Retry</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Bottom Message Composer */}
+          <form onSubmit={handleFormSubmit} className="composer-bar">
+            <div className="composer-inner">
+              <label htmlFor="chat-input" className="sr-only">
+                Message
+              </label>
+              <textarea
+                ref={textareaRef}
+                id="chat-input"
+                rows={1}
+                className="composer-textarea"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Ask TrainMate anything..."
+                enterKeyHint="send"
+                maxLength={4000}
+              />
+              {streaming ? (
+                <button
+                  type="button"
+                  className="composer-action-btn composer-stop-btn"
+                  onClick={handleStop}
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                >
+                  <Square size={14} strokeWidth={2} fill="currentColor" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="composer-action-btn composer-send-btn"
+                  disabled={!draft.trim()}
+                  aria-label="Send message"
+                  title="Send message"
+                >
+                  <ArrowUp size={20} strokeWidth={2.25} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+            {messages.length > 0 ? (
+              <div className="composer-chips">
+                {roleSuggestions.slice(0, 3).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="composer-chip"
+                    onClick={() => void sendMessage(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </form>
+        </div>
+
+        <InsightsPanel
+          collapsed={insightsCollapsed}
+          sheetOpen={contextOpen}
+          onToggleCollapse={toggleInsightsCollapsed}
+          onCloseSheet={() => setContextOpen(false)}
+          activeBreakdownCard={activeBreakdownCard}
+          activeHitl={activeHitl}
+          onConfirmHitl={handleConfirm}
+          onQuickPrompt={(p) => void sendMessage(p)}
+        />
+      </div>
     </div>
   );
 }

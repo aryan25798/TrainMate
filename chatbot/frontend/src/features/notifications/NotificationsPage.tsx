@@ -196,10 +196,20 @@ export default function NotificationsPage() {
 
       {createOpen ? (
         <div
-          className="dialog-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Create notification"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 75,
+            background: 'rgba(4, 9, 17, 0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'var(--space-4)',
+          }}
         >
           <form
             className="card"

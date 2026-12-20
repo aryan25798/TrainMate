@@ -244,44 +244,15 @@ export function AppShell({ children }: AppShellProps) {
   return (
     <ShellContext.Provider value={{ openMobileSidebar: () => setMobileOpen(true), online }}>
       <div className="app-shell">
+        <div className="ambient-canvas" aria-hidden="true">
+          <span className="ambient-orb ambient-orb-teal" />
+          <span className="ambient-orb ambient-orb-cyan" />
+          <span className="ambient-orb ambient-orb-deep" />
+          <span className="ambient-orb ambient-orb-center" />
+        </div>
         <a href="#main-content" className="skip-link">
           Skip to content
         </a>
-
-        {/* Mobile Top Bar (<640px only) — single logo location on phone */}
-        <header className="mobile-topbar">
-          <div className="mobile-topbar-left">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation menu"
-            >
-              <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-            <Link
-              to="/"
-              aria-label="TrainMate Home"
-              style={{ display: 'inline-flex', textDecoration: 'none' }}
-            >
-              <TrainMateLogo size={22} />
-            </Link>
-          </div>
-          <div className="mobile-topbar-right">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={toggleTheme}
-              aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-            >
-              {theme === 'light' ? (
-                <Moon size={18} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Sun size={18} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
-          </div>
-        </header>
 
         {mobileOpen ? (
           <div
@@ -291,52 +262,69 @@ export function AppShell({ children }: AppShellProps) {
           />
         ) : null}
 
-        {/* Collapsible Sidebar (Tablet/Desktop) & Slide-in Drawer (Phone) */}
+        {/* Collapsible Sidebar (Desktop) & Slide-in Drawer (Mobile/Tablet) */}
         <aside
-          className={`sidebar ${isCollapsedDesktop ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}
+          className={`sidebar liquid-glass ${isCollapsedDesktop ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}
           aria-label="Sidebar navigation"
         >
-          {/* Phone Drawer Header (no duplicate logo) */}
-          <div className="sidebar-drawer-header">
-            <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}>
-              Navigation
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={() => setMobileOpen(false)}
-              aria-label="Close navigation menu"
-            >
-              <X size={18} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-
-          {/* Tablet/Desktop Sidebar Header — single logo location >=640px */}
-          <div className="sidebar-desktop-header">
+          {/* Top Row: Clickable Brand + Collapse/Close */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: isCollapsedDesktop ? 'column' : 'row',
+              alignItems: 'center',
+              justifyContent: isCollapsedDesktop ? 'center' : 'space-between',
+              gap: 'var(--space-2)',
+              marginBottom: 'var(--space-3)',
+              width: '100%',
+            }}
+          >
             <Link
               to="/"
               aria-label="TrainMate Home"
-              data-tooltip={isCollapsedDesktop ? 'TrainMate' : undefined}
+              data-tooltip={isCollapsedDesktop ? 'TrainMate Home' : undefined}
               onClick={() => setMobileOpen(false)}
-              style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none' }}
-            >
-              <TrainMateLogo compact={isCollapsedDesktop} size={24} />
-            </Link>
-
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={toggleCollapsed}
-              data-tooltip={isCollapsedDesktop ? 'Expand sidebar' : undefined}
-              title={isCollapsedDesktop ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-label={isCollapsedDesktop ? 'Expand sidebar' : 'Collapse sidebar'}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                textDecoration: 'none',
+                position: 'relative',
+              }}
             >
               {isCollapsedDesktop ? (
-                <PanelLeftOpen size={18} strokeWidth={1.75} aria-hidden="true" />
+                <TrainMateLogo compact size={28} />
               ) : (
-                <PanelLeftClose size={18} strokeWidth={1.75} aria-hidden="true" />
+                <TrainMateLogo size={28} subtitle="Operations" />
               )}
-            </button>
+            </Link>
+
+            {mobileOpen ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '40px', minHeight: '40px', padding: 0 }}
+                onClick={() => setMobileOpen(false)}
+                aria-label="Close navigation menu"
+              >
+                <X size={16} strokeWidth={1.75} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '34px', minHeight: '34px', padding: 0 }}
+                onClick={toggleCollapsed}
+                data-tooltip={isCollapsedDesktop ? 'Expand sidebar' : undefined}
+                title={isCollapsedDesktop ? 'Expand sidebar' : 'Collapse sidebar'}
+                aria-label={isCollapsedDesktop ? 'Expand sidebar' : 'Collapse sidebar'}
+              >
+                {isCollapsedDesktop ? (
+                  <PanelLeftOpen size={16} strokeWidth={1.75} />
+                ) : (
+                  <PanelLeftClose size={16} strokeWidth={1.75} />
+                )}
+              </button>
+            )}
           </div>
 
           {/* Compact Primary New Chat Action */}
@@ -454,10 +442,16 @@ export function AppShell({ children }: AppShellProps) {
                     type="search"
                     value={threadSearch}
                     onChange={(e) => setThreadSearch(e.target.value)}
-                    placeholder="Filter chats"
+                    placeholder="Filter chats..."
                     aria-label="Filter recent chats"
                     className="input"
-                    style={{ paddingLeft: '32px' }}
+                    style={{
+                      minHeight: '32px',
+                      paddingLeft: '30px',
+                      fontSize: 'var(--text-xs)',
+                      background: 'var(--glass-input)',
+                      borderColor: 'var(--glass-border)',
+                    }}
                   />
                 </div>
               ) : null}
@@ -694,8 +688,89 @@ export function AppShell({ children }: AppShellProps) {
           </div>
         </aside>
 
-        {/* Main Column */}
+        {/* Main Column: Secondary Route Header + Full-Height Content */}
         <div className="workspace-column">
+          {location.pathname !== '/' ? (
+            <header className="chat-header">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 'var(--space-2)',
+                  minWidth: 0,
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn btn-ghost mobile-menu-btn"
+                  style={{ width: '44px', padding: 0 }}
+                  onClick={() => setMobileOpen(true)}
+                  aria-label="Open navigation menu"
+                >
+                  <Menu size={18} strokeWidth={1.75} />
+                </button>
+
+                <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', whiteSpace: 'nowrap' }}>
+                  TrainMate Operations
+                </span>
+
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: 'var(--text-xs)',
+                    color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                    paddingLeft: 'var(--space-2)',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '7px',
+                      height: '7px',
+                      borderRadius: '50%',
+                      background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
+                    }}
+                  />
+                  <span>{online ? 'Online' : 'Offline'}</span>
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '3px 9px',
+                    borderRadius: '999px',
+                    background: 'var(--glass-secondary)',
+                    border: '1px solid var(--glass-border)',
+                    color: 'var(--ink-secondary)',
+                  }}
+                >
+                  {user.role}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={theme === 'dark'}
+                  className="theme-pill-switch"
+                  onClick={toggleTheme}
+                  title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                  aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                >
+                  {theme === 'light' ? (
+                    <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+                </button>
+              </div>
+            </header>
+          ) : null}
+
           <main id="main-content" className="main-content">
             {children}
           </main>
@@ -704,33 +779,27 @@ export function AppShell({ children }: AppShellProps) {
         {/* Session Expired Re-login Modal (preserves chat draft) */}
         {sessionExpired ? (
           <div
-            className="dialog-backdrop"
+            className="modal-backdrop"
             role="dialog"
             aria-modal="true"
             aria-labelledby="reauth-title"
           >
-            <div className="dialog-sheet">
-              <div className="dialog-header">
-                <h2 id="reauth-title" style={{ margin: 0, fontSize: 'var(--text-base)' }}>
-                  Session expired
-                </h2>
-              </div>
+            <div className="modal-dialog">
+              <h2 id="reauth-title" style={{ marginTop: 0, fontSize: 'var(--text-lg)' }}>
+                Session expired
+              </h2>
+              <p style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                Sign in again as <strong>{user.email}</strong> to continue without losing your
+                draft.
+              </p>
               <form
                 onSubmit={handleReauth}
-                className="dialog-body"
                 style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}
               >
-                <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
-                  Sign in again as <strong>{user.email}</strong> to keep your draft.
-                </p>
                 <div>
                   <label
                     htmlFor="reauth-password"
-                    style={{
-                      display: 'block',
-                      fontSize: 'var(--text-sm)',
-                      marginBottom: 'var(--space-1)',
-                    }}
+                    style={{ display: 'block', fontSize: 'var(--text-xs)', marginBottom: '4px' }}
                   >
                     Password
                   </label>
@@ -747,7 +816,7 @@ export function AppShell({ children }: AppShellProps) {
                 {reauthError ? (
                   <div
                     role="alert"
-                    style={{ color: 'var(--status-danger-fg)', fontSize: 'var(--text-sm)' }}
+                    style={{ color: 'var(--status-danger-fg)', fontSize: 'var(--text-xs)' }}
                   >
                     {reauthError}
                   </div>
