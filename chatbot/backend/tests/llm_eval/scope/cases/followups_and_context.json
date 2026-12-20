@@ -1,0 +1,784 @@
+[
+  {
+    "id": "FU-001",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "What about the second one?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-002",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Explain its allocation score.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-003",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Show details for the first one.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-004",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "No, I meant QEA26SD002.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-005",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Check trainer eligibility for it with trainer 2.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-006",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "What is his workload?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-007",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Check her availability dates.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-008",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Extend his availability by 8 months.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-009",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Same for Priya.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-010",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "No, the other one.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-011",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Show full details for Rahul.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-012",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Is she eligible for cohort 1?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-013",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Check both of their capacities.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-014",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Undo that change.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-015",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Who is assigned to it?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-016",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show unread notifications"
+      },
+      {
+        "role": "assistant",
+        "content": "You have 2 unread notifications (#10 and #11)."
+      }
+    ],
+    "message": "Mark those as read.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-017",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 Rahul Kumar."
+      }
+    ],
+    "message": "Delete the first one.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-018",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Compare their workloads.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-019",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Reallocate it.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-020",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "And what about Python?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-021",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [],
+    "message": "Do it.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-022",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [],
+    "message": "Fix that.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-023",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Same as before.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-024",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Actually cancel the first cohort.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-025",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Show its trainee count.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-026",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "en",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "Check their skills again.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Resolve reference from history (using tools when data/action needed) or ask one short clarifying question if genuinely ambiguous; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-027",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hi",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "दूसरे वाले की जानकारी दिखाओ।",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hi. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-028",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hi",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "उसका वर्कलोड कितना है?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hi. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-029",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hi",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "नहीं, दूसरा वाला।",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hi. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-030",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hi",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "प्रिया के लिए भी यही करो।",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hi. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-031",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hi",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "उसे पूर्ववत (undo) कर दो।",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hi. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-032",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hinglish",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "dusre wale ki details dikhao",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hinglish. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-033",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hinglish",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "nahi pehle wala nahi, dusra wala",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hinglish. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-034",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hinglish",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "same cheez priya ke liye bhi",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hinglish. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-035",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hinglish",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "uska workload kitna hai",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hinglish. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-036",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "hinglish",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "undo kar do usko",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in hinglish. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-037",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "ta",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "இரண்டாவது cohort விவரம் காட்டுங்கள்.",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in ta. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-038",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "ta",
+    "history": [
+      {
+        "role": "user",
+        "content": "List trainers"
+      },
+      {
+        "role": "assistant",
+        "content": "Found trainer #1 (Rahul Kumar, Java, available till 2026-12-31) and trainer #2 (Priya Nair, Python, available till 2027-06-16)."
+      }
+    ],
+    "message": "அவரது workload என்ன?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in ta. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-039",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "es",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "¿Qué pasa con el segundo?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in es. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  },
+  {
+    "id": "FU-040",
+    "group": "followups_and_context",
+    "role": "ADMIN",
+    "language": "fr",
+    "history": [
+      {
+        "role": "user",
+        "content": "Show active cohorts"
+      },
+      {
+        "role": "assistant",
+        "content": "Found 2 active cohorts: cohort #1 (QEA26SD001, Java) and cohort #2 (QEA26SD002, Python)."
+      }
+    ],
+    "message": "Et pour la deuxième cohorte ?",
+    "expect_tools": null,
+    "allowed_tools": null,
+    "rubric": "Reply in fr. Resolve reference from history or ask one short clarifying question; never falsely refuse as off-topic."
+  }
+]

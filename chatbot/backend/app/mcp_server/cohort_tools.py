@@ -10,6 +10,7 @@ from psycopg import errors as pg_errors
 from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
 from app.db import cohort_repo, notification_repo, trainer_repo
+from app.db.transactions import savepoint
 from app.guardrail.policy import assert_cohort_read_access, assert_cohort_write_access
 from app.mcp_server.allocation_tools import tool_override_trainer
 from app.mcp_server.schemas import (
@@ -120,20 +121,21 @@ async def tool_create_cohort(
         )
 
     try:
-        inserted = await cohort_repo.insert_cohort(
-            conn,
-            cohort_code=args.cohort_code,
-            service_line=args.service_line,
-            stream=args.stream,
-            required_skill=args.required_skill,
-            trainee_count=args.trainee_count,
-            start_date=args.start_date,
-            end_date=args.end_date,
-            location=args.location,
-            vertical=args.vertical,
-            coach_user_id=caller.user_id,
-            updated_by=caller.user_id,
-        )
+        async with savepoint(conn):
+            inserted = await cohort_repo.insert_cohort(
+                conn,
+                cohort_code=args.cohort_code,
+                service_line=args.service_line,
+                stream=args.stream,
+                required_skill=args.required_skill,
+                trainee_count=args.trainee_count,
+                start_date=args.start_date,
+                end_date=args.end_date,
+                location=args.location,
+                vertical=args.vertical,
+                coach_user_id=caller.user_id,
+                updated_by=caller.user_id,
+            )
     except pg_errors.UniqueViolation:
         return ToolExecutionResult(
             ok=False,

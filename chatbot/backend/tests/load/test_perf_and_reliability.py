@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import pytest
@@ -376,3 +376,152 @@ async def test_20_concurrent_users_chat_load(
 
 async def _async_val(val: Any) -> Any:
     return val
+
+
+@pytest.mark.unit
+async def test_client_disconnect_completes_in_background_and_reconnect_resumes(
+    test_settings: Settings,
+    coach_caller: CallerContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Detached background run completes on disconnect and reconnect resumes without 409."""
+    from app.agents.run_manager import ChatRunManager
+
+    @asynccontextmanager
+    async def _fake_tx(pool: Any, caller: Any, **kwargs: Any) -> Any:
+        yield _FakeConn()
+
+    store: dict[str, dict[str, Any]] = {}
+    appended_messages: list[str] = []
+
+    async def _acq(conn: Any, *, key: str, request_hash: str, **kwargs: Any) -> tuple[str, Any]:
+        if key not in store:
+            store[key] = {"status": "IN_PROGRESS", "request_hash": request_hash, "stored_response": None}
+            return "NEW", None
+        existing = store[key]
+        if existing["status"] == "COMPLETED":
+            return "REPLAY", existing
+        return "IN_PROGRESS", existing
+
+    async def _complete(
+        conn: Any, *, key: str, stored_response: dict[str, Any], failed: bool = False, **k: Any
+    ) -> None:
+        store[key]["status"] = "FAILED" if failed else "COMPLETED"
+        store[key]["stored_response"] = stored_response
+
+    async def _append(conn: Any, *, role: str, content: str, **kwargs: Any) -> int:
+        if role == "assistant":
+            appended_messages.append(content)
+        return len(appended_messages)
+
+    monkeypatch.setattr("app.api.routers.agent.rls_transaction", _fake_tx)
+    monkeypatch.setattr("app.db.idempotency_repo.acquire_idempotency_key", _acq)
+    monkeypatch.setattr("app.db.idempotency_repo.complete_idempotency_key", _complete)
+    monkeypatch.setattr("app.db.conversation_repo.get_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr("app.db.conversation_repo.ensure_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr(
+        "app.db.conversation_repo.list_messages_paginated",
+        lambda *a, **k: _async_val(([], None, False)),
+    )
+    monkeypatch.setattr("app.db.conversation_repo.append_message", _append)
+    monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", lambda *a, **k: _async_val(None))
+
+    run_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    orch_calls = 0
+
+    class _SlowOrch:
+        llm = None
+
+        async def run_turn(self, **kwargs: Any) -> dict[str, Any]:
+            nonlocal orch_calls
+            orch_calls += 1
+            run_started.set()
+            await allow_finish.wait()
+            return {"final_response": "All 5 trainers created.", "tool_events": [], "cards": [], "pending_hitl": None}
+
+    app = create_app(test_settings)
+    app.state.db = type("DB", (), {"app_pool": object(), "health_check": staticmethod(lambda: _async_val(True))})()
+    app.state.orchestrator = _SlowOrch()
+    app.state.run_manager = ChatRunManager(retention_seconds=5.0)
+    app.state.ready = True
+
+    tok, _ = create_access_token(coach_caller, test_settings)
+    headers = {"Authorization": f"Bearer {tok}", "Idempotency-Key": "idem-resume-1"}
+    payload = {"thread_id": "t-resume-1", "message": "Add 5 trainers"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Start run #1 in background, simulating client disconnect mid-flight
+        first_task = asyncio.create_task(client.post("/api/agent/chat", headers=headers, json=payload))
+        await run_started.wait()
+        first_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await first_task
+
+        # Re-attach WHILE still in-flight -> must NOT return 409; must receive full done after finish
+        reconnect_task = asyncio.create_task(client.post("/api/agent/chat", headers=headers, json=payload))
+        await asyncio.sleep(0.05)
+        allow_finish.set()
+        res_reattach = await reconnect_task
+        assert res_reattach.status_code == 200
+        assert "All 5 trainers created." in res_reattach.text
+        assert "event: done" in res_reattach.text
+
+        # Re-attach AFTER completion -> instant replay, orchestrator still called only ONCE
+        res_replay = await client.post("/api/agent/chat", headers=headers, json=payload)
+        assert res_replay.status_code == 200
+        assert "All 5 trainers created." in res_replay.text
+        assert orch_calls == 1
+        assert appended_messages == ["All 5 trainers created."]
+
+
+@pytest.mark.unit
+async def test_savepoint_prevents_aborted_tx_on_unique_violation(
+    admin_caller: CallerContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UniqueViolation inside tool_create_trainer runs inside SAVEPOINT and returns CONFLICT."""
+    from datetime import date
+
+    from app.mcp_server.schemas import CreateTrainerInput, ToolErrorCode
+    from app.mcp_server.trainer_tools import tool_create_trainer
+    from psycopg import errors as pg_errors
+
+    sp_entered = 0
+    sp_exited = 0
+
+    class _TxConn(_FakeConn):
+        @asynccontextmanager
+        async def transaction(self) -> Any:
+            nonlocal sp_entered, sp_exited
+            sp_entered += 1
+            try:
+                yield
+            finally:
+                sp_exited += 1
+
+    async def _dup_user(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise pg_errors.UniqueViolation("duplicate key value violates unique constraint")
+
+    monkeypatch.setattr("app.db.user_repo.create_user_row", _dup_user)
+
+    res = await tool_create_trainer(
+        _TxConn(),  # type: ignore[arg-type]
+        admin_caller,
+        CreateTrainerInput(
+            name="Aryan",
+            email="aryan@cognizant.com",
+            password="Password@123",
+            skill_set="Java, Spring Boot",
+            experience_years=3,
+            available_from=date(2026, 12, 20),
+            available_till=date(2027, 6, 20),
+            max_workload=5,
+        ),
+    )
+    assert res.ok is False
+    assert res.error is not None
+    assert res.error.code == ToolErrorCode.CONFLICT
+    assert "already exists" in res.error.message
+    assert sp_entered == 1
+    assert sp_exited == 1

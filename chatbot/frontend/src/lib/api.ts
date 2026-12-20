@@ -236,22 +236,70 @@ export async function switchRoleRequest(role: Role): Promise<AuthSession> {
   return session;
 }
 
+function waitForOnline(signal: AbortSignal | undefined, deadline: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      resolve();
+      return;
+    }
+    const remaining = Math.max(250, deadline - Date.now());
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, remaining);
+    const onOnline = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    window.addEventListener('online', onOnline, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function streamChatTurn(
   params: {
     threadId: string;
     message: string;
     idempotencyKey: string;
     signal?: AbortSignal;
-    onStatus?: (status: 'waking' | 'connected') => void;
+    onStatus?: (status: 'waking' | 'reconnecting' | 'offline' | 'connected') => void;
   },
   onEvent: (eventName: string, data: Record<string, unknown>) => void,
   retryAuth = true,
 ): Promise<void> {
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 90_000;
   let backoffMs = 1000;
-  let res: Response | null = null;
+  let hasConnectedOnce = false;
+  let receivedDone = false;
+  let authRetried = !retryAuth;
 
   while (true) {
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      params.onStatus?.('offline');
+      await waitForOnline(params.signal, deadline);
+      if (Date.now() >= deadline) {
+        throw new ApiClientError(0, 'offline', 'Network is offline. Please reconnect and retry.');
+      }
+      continue;
+    }
+
+    let res: Response;
     const usedToken = memoryAccessToken;
     try {
       res = await fetch('/api/agent/chat', {
@@ -269,84 +317,153 @@ export async function streamChatTurn(
       if (params.signal?.aborted || Date.now() >= deadline) {
         throw err;
       }
-      params.onStatus?.('waking');
-      await sleepWithAbort(
-        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
-        params.signal,
+      params.onStatus?.(
+        typeof navigator !== 'undefined' && !navigator.onLine
+          ? 'offline'
+          : hasConnectedOnce
+            ? 'reconnecting'
+            : 'waking',
       );
-      backoffMs = Math.min(backoffMs * 2, 8000);
-      continue;
-    }
-
-    if ((res.status === 502 || res.status === 503 || res.status === 504) && Date.now() < deadline) {
-      params.onStatus?.('waking');
-      await sleepWithAbort(
-        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
-        params.signal,
-      );
-      backoffMs = Math.min(backoffMs * 2, 8000);
-      continue;
-    }
-    break;
-  }
-
-  if (res.status === 401 && retryAuth) {
-    const refreshed = await refreshSessionRequest();
-    if (refreshed) {
-      return streamChatTurn(params, onEvent, false);
-    }
-    setMemoryTokens(null, null);
-    onSessionExpiredCallback?.();
-  }
-
-  if (!res.ok) {
-    throw await parseError(res);
-  }
-
-  params.onStatus?.('connected');
-  const reader = res.body?.getReader();
-  if (!reader) {
-    throw new ApiClientError(500, 'stream_unavailable', 'Response stream unavailable');
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    let splitIdx = buffer.indexOf('\n\n');
-    while (splitIdx !== -1) {
-      const rawBlock = buffer.slice(0, splitIdx);
-      buffer = buffer.slice(splitIdx + 2);
-      splitIdx = buffer.indexOf('\n\n');
-
-      let eventName = 'message';
-      const dataLines: string[] = [];
-      for (const line of rawBlock.split('\n')) {
-        if (line.startsWith(':')) {
-          continue;
-        }
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trim());
-        }
+      if (hasConnectedOnce) {
+        onEvent('stream_reset', {});
       }
-      if (dataLines.length > 0) {
-        try {
-          const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-          if (eventName === 'started') {
-            params.onStatus?.('connected');
+      await sleepWithAbort(
+        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+        params.signal,
+      );
+      backoffMs = Math.min(backoffMs * 2, 6000);
+      continue;
+    }
+
+    if (res.status === 401 && !authRetried) {
+      authRetried = true;
+      const refreshed = await refreshSessionRequest();
+      if (refreshed) {
+        continue;
+      }
+      setMemoryTokens(null, null);
+      onSessionExpiredCallback?.();
+    }
+
+    const isRetryableHttp = res.status === 502 || res.status === 503 || res.status === 504;
+    if (isRetryableHttp && Date.now() < deadline) {
+      params.onStatus?.(hasConnectedOnce ? 'reconnecting' : 'waking');
+      if (hasConnectedOnce) {
+        onEvent('stream_reset', {});
+      }
+      await sleepWithAbort(
+        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+        params.signal,
+      );
+      backoffMs = Math.min(backoffMs * 2, 6000);
+      continue;
+    }
+
+    if (res.status === 409 && Date.now() < deadline) {
+      const parsedErr = await parseError(res);
+      if (parsedErr.code === 'request_in_progress') {
+        params.onStatus?.('reconnecting');
+        if (hasConnectedOnce) {
+          onEvent('stream_reset', {});
+        }
+        await sleepWithAbort(
+          Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+          params.signal,
+        );
+        backoffMs = Math.min(backoffMs * 1.5, 4000);
+        continue;
+      }
+      throw parsedErr;
+    }
+
+    if (!res.ok) {
+      throw await parseError(res);
+    }
+
+    hasConnectedOnce = true;
+    backoffMs = 1000;
+    params.onStatus?.('connected');
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new ApiClientError(500, 'stream_unavailable', 'Response stream unavailable');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const rawBlock = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          splitIdx = buffer.indexOf('\n\n');
+
+          let eventName = 'message';
+          const dataLines: string[] = [];
+          for (const line of rawBlock.split('\n')) {
+            if (line.startsWith(':')) {
+              continue;
+            }
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
           }
-          onEvent(eventName, parsed);
-        } catch {
-          // ignore malformed chunk
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+              if (eventName === 'started') {
+                params.onStatus?.('connected');
+              }
+              if (eventName === 'done') {
+                receivedDone = true;
+              }
+              onEvent(eventName, parsed);
+            } catch {
+              // ignore malformed chunk
+            }
+          }
         }
       }
+    } catch (readErr) {
+      if (params.signal?.aborted || receivedDone || Date.now() >= deadline) {
+        if (!receivedDone) throw readErr;
+        return;
+      }
+      params.onStatus?.(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
+      );
+      onEvent('stream_reset', {});
+      await sleepWithAbort(
+        Math.min(backoffMs, Math.max(250, deadline - Date.now())),
+        params.signal,
+      );
+      backoffMs = Math.min(backoffMs * 2, 6000);
+      continue;
     }
+
+    if (receivedDone) {
+      return;
+    }
+    if (params.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (Date.now() >= deadline) {
+      throw new ApiClientError(
+        504,
+        'stream_interrupted',
+        'Connection lost before response finished.',
+      );
+    }
+    params.onStatus?.('reconnecting');
+    onEvent('stream_reset', {});
+    await sleepWithAbort(Math.min(backoffMs, Math.max(250, deadline - Date.now())), params.signal);
+    backoffMs = Math.min(backoffMs * 2, 6000);
   }
 }
 

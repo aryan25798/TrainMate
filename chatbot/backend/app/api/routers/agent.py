@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.email_sync_service import EmailSyncConflictError, EmailSyncService
 from app.agents.graph import AgentOrchestrator, chunk_text_for_sse
+from app.agents.run_manager import ActiveChatRun, ChatRunManager
 from app.api.dependencies import get_current_caller, get_db_manager, require_roles
 from app.api.errors import ApiError
 from app.auth.models import CallerContext, Role
@@ -67,6 +68,14 @@ def _get_mcp_client(request: Request) -> MCPToolClient:
     return client
 
 
+def _get_run_manager(request: Request) -> ChatRunManager:
+    mgr: ChatRunManager | None = getattr(request.app.state, "run_manager", None)
+    if mgr is None:
+        mgr = ChatRunManager()
+        request.app.state.run_manager = mgr
+    return mgr
+
+
 def _get_email_sync(request: Request) -> EmailSyncService:
     svc: EmailSyncService | None = getattr(request.app.state, "email_sync", None)
     if svc is None:
@@ -94,6 +103,19 @@ async def chat_stream(
     ctx_thread_id.set(thread_id)
     idem_key = idempotency_key.strip()[:128]
     req_hash = idempotency_repo.compute_request_hash({"thread_id": payload.thread_id, "message": payload.message})
+    run_manager = _get_run_manager(request)
+
+    # Step A: If this request is already running or recently finished on this worker,
+    # re-attach seamlessly (ChatGPT-style resumable streaming).
+    existing_run = run_manager.get(caller.user_id, idem_key)
+    if existing_run is not None:
+        if existing_run.request_hash != req_hash:
+            raise ApiError(
+                409,
+                "idempotency_conflict",
+                "Idempotency-Key already used with a different request payload",
+            )
+        return StreamingResponse(existing_run.subscribe(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
         state, existing = await idempotency_repo.acquire_idempotency_key(
@@ -110,11 +132,85 @@ async def chat_stream(
                 "Idempotency-Key already used with a different request payload",
             )
         if state == "IN_PROGRESS":
-            raise ApiError(
-                409,
-                "request_in_progress",
-                "A request with this Idempotency-Key is currently executing",
-            )
+            recheck_run = run_manager.get(caller.user_id, idem_key)
+            if recheck_run is not None:
+                return StreamingResponse(
+                    recheck_run.subscribe(),
+                    media_type="text/event-stream",
+                    headers=_SSE_HEADERS,
+                )
+
+            async def _poll_remote_run() -> AsyncIterator[str]:
+                yield _format_sse("started", {"thread_id": thread_id, "request_id": req_id, "resumed": True})
+                deadline = time.monotonic() + 60.0
+                last_heartbeat = time.monotonic()
+                while time.monotonic() < deadline:
+                    await asyncio.sleep(1.0)
+                    local_run = run_manager.get(caller.user_id, idem_key)
+                    if local_run is not None:
+                        async for chunk in local_run.subscribe():
+                            yield chunk
+                        return
+                    assert db.app_pool is not None
+                    async with rls_transaction(
+                        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role
+                    ) as poll_conn:
+                        rec = await idempotency_repo.get_idempotency_record(
+                            poll_conn,
+                            user_id=caller.user_id,
+                            endpoint="/api/agent/chat",
+                            key=idem_key,
+                        )
+                    if rec is None:
+                        break
+                    if rec.get("status") == "COMPLETED":
+                        stored_resp = rec.get("stored_response") or {}
+                        for ev in stored_resp.get("events", []):
+                            yield _format_sse(str(ev["event"]), dict(ev["data"]))
+                        return
+                    if rec.get("status") == "FAILED":
+                        yield _format_sse(
+                            "error",
+                            {
+                                "code": "agent_error",
+                                "message": "Previous attempt failed. Please retry.",
+                                "request_id": req_id,
+                            },
+                        )
+                        yield _format_sse(
+                            "done",
+                            {
+                                "thread_id": thread_id,
+                                "content": "",
+                                "tool_events": [],
+                                "cards": [],
+                                "pending_hitl": None,
+                            },
+                        )
+                        return
+                    if time.monotonic() - last_heartbeat >= 15.0:
+                        last_heartbeat = time.monotonic()
+                        yield ": keep-alive\n\n"
+                yield _format_sse(
+                    "error",
+                    {
+                        "code": "request_timeout",
+                        "message": "Request is taking longer than expected. Please retry.",
+                        "request_id": req_id,
+                    },
+                )
+                yield _format_sse(
+                    "done",
+                    {
+                        "thread_id": thread_id,
+                        "content": "",
+                        "tool_events": [],
+                        "cards": [],
+                        "pending_hitl": None,
+                    },
+                )
+
+            return StreamingResponse(_poll_remote_run(), media_type="text/event-stream", headers=_SSE_HEADERS)
         if state == "REPLAY" and existing is not None:
             stored = existing.get("stored_response") or {}
 
@@ -195,47 +291,28 @@ async def chat_stream(
         except Exception:
             logger.debug("background_title_generation_skipped", exc_info=True)
 
-    async def _live_stream() -> AsyncIterator[str]:
+    async def _run_detached(run: ActiveChatRun) -> None:
         perf = RequestPerfTracker(request_id=req_id, route="/api/agent/chat")
         perf_token = ctx_perf.set(perf)
-        queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue()
-        recorded_events: list[dict[str, Any]] = []
 
         async def _emit(event_name: str, data: dict[str, Any]) -> None:
-            await queue.put((event_name, data))
-
-        async def _run_graph() -> dict[str, Any]:
-            return dict(
-                await orchestrator.run_turn(
-                    caller=caller,
-                    thread_id=thread_id,
-                    user_message=payload.message,
-                    history_messages=history,
-                    request_id=req_id,
-                    idempotency_key=idem_key,
-                    existing_pending_hitl=existing_pending_hitl,
-                    event_cb=_emit,
-                )
-            )
+            run.emit(event_name, data)
 
         try:
-            yield _format_sse("started", {"thread_id": thread_id, "request_id": req_id})
-            task = asyncio.create_task(_run_graph())
-            last_heartbeat = time.monotonic()
-            while not task.done() or not queue.empty():
-                try:
-                    ev_name, ev_data = await asyncio.wait_for(queue.get(), timeout=0.25)
-                    recorded_events.append({"event": ev_name, "data": ev_data})
-                    last_heartbeat = time.monotonic()
-                    yield _format_sse(ev_name, ev_data)
-                except TimeoutError:
-                    if time.monotonic() - last_heartbeat >= 15.0:
-                        last_heartbeat = time.monotonic()
-                        yield ": keep-alive\n\n"
-                    continue
-
+            run.emit("started", {"thread_id": thread_id, "request_id": req_id})
             try:
-                final_state = await task
+                final_state: dict[str, Any] = dict(
+                    await orchestrator.run_turn(
+                        caller=caller,
+                        thread_id=thread_id,
+                        user_message=payload.message,
+                        history_messages=history,
+                        request_id=req_id,
+                        idempotency_key=idem_key,
+                        existing_pending_hitl=existing_pending_hitl,
+                        event_cb=_emit,
+                    )
+                )
             except Exception:
                 logger.exception("agent_graph_failed", extra={"extra_data": {"request_id": req_id}})
                 err_data = {"code": "agent_error", "message": "Agent execution failed", "request_id": req_id}
@@ -246,10 +323,8 @@ async def chat_stream(
                     "cards": [],
                     "pending_hitl": None,
                 }
-                recorded_events.append({"event": "error", "data": err_data})
-                recorded_events.append({"event": "done", "data": done_err})
-                yield _format_sse("error", err_data)
-                yield _format_sse("done", done_err)
+                run.emit("error", err_data)
+                run.emit("done", done_err)
                 assert db.app_pool is not None
                 async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
                     await idempotency_repo.complete_idempotency_key(
@@ -258,25 +333,24 @@ async def chat_stream(
                         endpoint="/api/agent/chat",
                         key=idem_key,
                         status_code=500,
-                        stored_response={"events": recorded_events},
+                        stored_response={"events": run.recorded_events_payload()},
                         failed=True,
                     )
                 return
 
             reply_text = str(final_state.get("final_response") or "")
             if final_state.get("error_message"):
-                err_data = {
-                    "code": "llm_or_agent_error",
-                    "message": str(final_state["error_message"]),
-                    "request_id": req_id,
-                }
-                recorded_events.append({"event": "error", "data": err_data})
-                yield _format_sse("error", err_data)
+                run.emit(
+                    "error",
+                    {
+                        "code": "llm_or_agent_error",
+                        "message": str(final_state["error_message"]),
+                        "request_id": req_id,
+                    },
+                )
 
             async for chunk in chunk_text_for_sse(reply_text):
-                tok_data = {"delta": chunk}
-                recorded_events.append({"event": "token", "data": tok_data})
-                yield _format_sse("token", tok_data)
+                run.emit("token", {"delta": chunk})
 
             pending_hitl = final_state.get("pending_hitl")
             hitl_id = (
@@ -292,7 +366,7 @@ async def chat_stream(
                 "cards": cards,
                 "pending_hitl": pending_hitl,
             }
-            recorded_events.append({"event": "done", "data": done_data})
+            recorded_for_db = [*run.recorded_events_payload(), {"event": "done", "data": done_data}]
 
             assert db.app_pool is not None
             async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
@@ -312,13 +386,13 @@ async def chat_stream(
                     endpoint="/api/agent/chat",
                     key=idem_key,
                     status_code=200,
-                    stored_response={"events": recorded_events},
+                    stored_response={"events": recorded_for_db},
                 )
 
             if not history and reply_text:
                 asyncio.create_task(_generate_title_bg(payload.message))
 
-            yield _format_sse("done", done_data)
+            run.emit("done", done_data)
         except Exception:
             logger.exception("sse_stream_unhandled_error", extra={"extra_data": {"request_id": req_id}})
             err_data = {"code": "stream_error", "message": "Streaming interrupted unexpectedly", "request_id": req_id}
@@ -329,13 +403,20 @@ async def chat_stream(
                 "cards": [],
                 "pending_hitl": None,
             }
-            yield _format_sse("error", err_data)
-            yield _format_sse("done", done_err)
+            run.emit("error", err_data)
+            run.emit("done", done_err)
         finally:
             perf.emit_summary_log()
             ctx_perf.reset(perf_token)
 
-    return StreamingResponse(_live_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+    active_run = run_manager.start(
+        user_id=caller.user_id,
+        idempotency_key=idem_key,
+        request_hash=req_hash,
+        thread_id=thread_id,
+        runner=_run_detached,
+    )
+    return StreamingResponse(active_run.subscribe(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @router.post("/confirm")

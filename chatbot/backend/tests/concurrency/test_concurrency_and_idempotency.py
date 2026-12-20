@@ -84,16 +84,17 @@ async def test_idempotency_replay_and_conflict_on_chat_endpoint(
     async def _noop(*args: Any, **kwargs: Any) -> Any:
         return None
 
-    async def _empty_list(*args: Any, **kwargs: Any) -> list[Any]:
-        return []
+    async def _empty_paginated(*args: Any, **kwargs: Any) -> tuple[list[Any], None, bool]:
+        return [], None, False
 
     monkeypatch.setattr("app.api.routers.agent.rls_transaction", _fake_tx)
     monkeypatch.setattr("app.db.idempotency_repo.acquire_idempotency_key", _fake_acquire)
     monkeypatch.setattr("app.db.idempotency_repo.complete_idempotency_key", _fake_complete)
     monkeypatch.setattr("app.db.conversation_repo.get_thread", _noop)
     monkeypatch.setattr("app.db.conversation_repo.ensure_thread", _noop)
-    monkeypatch.setattr("app.db.conversation_repo.list_messages", _empty_list)
+    monkeypatch.setattr("app.db.conversation_repo.list_messages_paginated", _empty_paginated)
     monkeypatch.setattr("app.db.conversation_repo.append_message", _noop)
+    monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", _noop)
 
     orch_calls = 0
 

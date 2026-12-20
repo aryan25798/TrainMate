@@ -8,6 +8,8 @@
 
 TrainMate is a full-stack enterprise web application engineered to streamline the management of technical training cohorts and automate trainer allocations within **Cognizant Academy**.
 
+> **New to the codebase?** Start with the beginner-friendly engineering guide in [learning.md](./learning.md).
+
 ---
 
 ## 1. Project Overview

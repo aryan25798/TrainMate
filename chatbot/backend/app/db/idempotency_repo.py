@@ -24,6 +24,7 @@ async def acquire_idempotency_key(
     key: str,
     request_hash: str,
     ttl_seconds: int = 86400,
+    stale_after_seconds: int = 90,
 ) -> tuple[str, dict[str, Any] | None]:
     """Attempt to acquire an idempotency record.
 
@@ -75,13 +76,47 @@ async def acquire_idempotency_key(
             await cur.execute(
                 """
                 UPDATE chatbot.idempotency_key
-                SET status = 'IN_PROGRESS', expires_at = %s
+                SET status = 'IN_PROGRESS', created_at = NOW(), expires_at = %s
                 WHERE id = %s
                 """,
                 (expires_at, existing["id"]),
             )
             return "NEW", None
+        created_at = existing.get("created_at")
+        if isinstance(created_at, datetime):
+            age_seconds = (datetime.now(UTC) - created_at.astimezone(UTC)).total_seconds()
+            if age_seconds >= stale_after_seconds:
+                # Reclaim orphaned IN_PROGRESS rows left behind by a crashed/restarted worker
+                await cur.execute(
+                    """
+                    UPDATE chatbot.idempotency_key
+                    SET status = 'IN_PROGRESS', created_at = NOW(), expires_at = %s
+                    WHERE id = %s
+                    """,
+                    (expires_at, existing["id"]),
+                )
+                return "NEW", None
         return "IN_PROGRESS", existing
+
+
+async def get_idempotency_record(
+    conn: AsyncConnection[Any],
+    *,
+    user_id: int,
+    endpoint: str,
+    key: str,
+) -> dict[str, Any] | None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT status, request_hash, response_status, stored_response, created_at
+            FROM chatbot.idempotency_key
+            WHERE user_id = %s AND endpoint = %s AND key = %s
+            """,
+            (user_id, endpoint, key),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row is not None else None
 
 
 async def complete_idempotency_key(

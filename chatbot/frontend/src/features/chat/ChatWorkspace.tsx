@@ -90,10 +90,12 @@ function makeId(): string {
 
 const INSIGHTS_STORAGE_KEY = 'tm_insights_collapsed';
 
+type ConnectionStatus = 'idle' | 'waking' | 'reconnecting' | 'offline';
+
 interface ChatMessageRowProps {
   msg: ChatMessage;
   isStreamingRow: boolean;
-  wakingServer: boolean;
+  connectionStatus: ConnectionStatus;
   userInitial: string;
   isCopied: boolean;
   onCopy: (id: string, text: string) => void;
@@ -104,7 +106,7 @@ interface ChatMessageRowProps {
 const ChatMessageRow = memo(function ChatMessageRow({
   msg,
   isStreamingRow,
-  wakingServer,
+  connectionStatus,
   userInitial,
   isCopied,
   onCopy,
@@ -241,9 +243,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
               <span />
               <span />
             </div>
-            {wakingServer ? (
+            {connectionStatus !== 'idle' ? (
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-                Waking up server...
+                {connectionStatus === 'offline'
+                  ? 'Waiting for network...'
+                  : connectionStatus === 'reconnecting'
+                    ? 'Connection lost — reconnecting...'
+                    : 'Waking up server...'}
               </span>
             ) : null}
           </div>
@@ -292,11 +298,13 @@ export default function ChatWorkspace() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
-  const [wakingServer, setWakingServer] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('idle');
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [lastFailedSend, setLastFailedSend] = useState<{ message: string; key: string } | null>(
-    null,
-  );
+  const [lastFailedSend, setLastFailedSend] = useState<{
+    message: string;
+    key: string;
+    assistantMsgId: string;
+  } | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const [insightsCollapsed, setInsightsCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -394,7 +402,7 @@ export default function ChatWorkspace() {
       }
       tokenBufferRef.current = '';
       setStreaming(false);
-      setWakingServer(false);
+      setConnectionStatus('idle');
       setIsLocalNewThread(false);
       setThreadId(urlThread);
       setMessages([]);
@@ -416,7 +424,7 @@ export default function ChatWorkspace() {
     }
     tokenBufferRef.current = '';
     setStreaming(false);
-    setWakingServer(false);
+    setConnectionStatus('idle');
     setIsLocalNewThread(true);
     setThreadId(makeId());
     setMessages([]);
@@ -553,210 +561,270 @@ export default function ChatWorkspace() {
     ];
   }, [user?.role]);
 
-  const sendMessage = async (text: string, existingKey?: string) => {
-    const trimmed = text.trim();
-    if (!trimmed || streaming) return;
+  const sendMessage = useCallback(
+    async (text: string, existingKey?: string, existingAssistantId?: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || streaming) return;
 
-    const activeThreadId = threadId;
-    const idempotencyKey = existingKey ?? makeId();
-    const userMsgId = `u-${makeId()}`;
-    const assistantMsgId = `a-${makeId()}`;
+      const activeThreadId = threadId;
+      const idempotencyKey = existingKey ?? makeId();
+      const userMsgId = `u-${makeId()}`;
+      const assistantMsgId = existingAssistantId ?? `a-${makeId()}`;
 
-    nearBottomRef.current = true;
-    setStreamError(null);
-    setLastFailedSend(null);
-    setWakingServer(false);
-    if (!existingKey) {
-      setDraft('');
-      setMessages((prev) => [
-        ...prev,
-        { id: userMsgId, role: 'user', content: trimmed },
-        { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
-      ]);
-    } else {
-      setMessages((prev) => [
-        ...prev,
-        { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
-      ]);
-    }
-
-    // Keep composer focused after sending
-    textareaRef.current?.focus();
-
-    setStreaming(true);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    tokenBufferRef.current = '';
-    const wakingTimer = window.setTimeout(() => {
-      if (activeThreadRef.current === activeThreadId) {
-        setWakingServer(true);
+      nearBottomRef.current = true;
+      setStreamError(null);
+      setLastFailedSend(null);
+      setConnectionStatus('idle');
+      if (!existingKey) {
+        setDraft('');
+        setMessages((prev) => [
+          ...prev,
+          { id: userMsgId, role: 'user', content: trimmed },
+          { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
+        ]);
+      } else if (existingAssistantId) {
+        // Reuse the failed assistant bubble in-place (never append duplicate empty bubbles!)
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === existingAssistantId
+              ? { ...msg, content: '', tool_events: [], cards: [] }
+              : msg,
+          ),
+        );
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
+        ]);
       }
-    }, 3000);
 
-    const flushTokens = () => {
-      rafIdRef.current = null;
-      const buffered = tokenBufferRef.current;
+      // Keep composer focused after sending
+      textareaRef.current?.focus();
+
+      setStreaming(true);
+      const controller = new AbortController();
+      abortRef.current = controller;
       tokenBufferRef.current = '';
-      if (!buffered || activeThreadRef.current !== activeThreadId) return;
-      setMessages((prev) =>
-        prev.map((msg) =>
-          msg.id === assistantMsgId ? { ...msg, content: msg.content + buffered } : msg,
-        ),
-      );
-    };
+      const wakingTimer = window.setTimeout(() => {
+        if (activeThreadRef.current === activeThreadId) {
+          setConnectionStatus((curr) => (curr === 'idle' ? 'waking' : curr));
+        }
+      }, 3000);
 
-    try {
-      await streamChatTurn(
-        {
-          threadId: activeThreadId,
-          message: trimmed,
-          idempotencyKey,
-          signal: controller.signal,
-          onStatus: (status) => {
-            if (activeThreadRef.current !== activeThreadId) return;
-            if (status === 'waking') {
-              setWakingServer(true);
-            } else if (status === 'connected') {
-              window.clearTimeout(wakingTimer);
-              setWakingServer(false);
-            }
+      const flushTokens = () => {
+        rafIdRef.current = null;
+        const buffered = tokenBufferRef.current;
+        tokenBufferRef.current = '';
+        if (!buffered || activeThreadRef.current !== activeThreadId) return;
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === assistantMsgId ? { ...msg, content: msg.content + buffered } : msg,
+          ),
+        );
+      };
+
+      try {
+        await streamChatTurn(
+          {
+            threadId: activeThreadId,
+            message: trimmed,
+            idempotencyKey,
+            signal: controller.signal,
+            onStatus: (status) => {
+              if (activeThreadRef.current !== activeThreadId) return;
+              if (status === 'connected') {
+                window.clearTimeout(wakingTimer);
+                setConnectionStatus('idle');
+              } else {
+                setConnectionStatus(status);
+              }
+            },
           },
-        },
-        (eventName, data) => {
-          if (activeThreadRef.current !== activeThreadId) return;
+          (eventName, data) => {
+            if (activeThreadRef.current !== activeThreadId) return;
 
-          if (eventName === 'started') {
-            window.clearTimeout(wakingTimer);
-            setWakingServer(false);
-            return;
-          }
-
-          if (eventName === 'token') {
-            tokenBufferRef.current += String(data.delta ?? '');
-            if (rafIdRef.current === null) {
-              rafIdRef.current = window.requestAnimationFrame(flushTokens);
+            if (eventName === 'stream_reset') {
+              if (rafIdRef.current !== null) {
+                window.cancelAnimationFrame(rafIdRef.current);
+                rafIdRef.current = null;
+              }
+              tokenBufferRef.current = '';
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantMsgId
+                    ? { ...msg, content: '', tool_events: [], cards: [] }
+                    : msg,
+                ),
+              );
+              return;
             }
-            return;
-          }
 
-          if (eventName === 'done') {
-            if (rafIdRef.current !== null) {
-              window.cancelAnimationFrame(rafIdRef.current);
-              rafIdRef.current = null;
+            if (eventName === 'started') {
+              window.clearTimeout(wakingTimer);
+              setConnectionStatus('idle');
+              return;
             }
-            const leftover = tokenBufferRef.current;
-            tokenBufferRef.current = '';
+
+            if (eventName === 'token') {
+              tokenBufferRef.current += String(data.delta ?? '');
+              if (rafIdRef.current === null) {
+                rafIdRef.current = window.requestAnimationFrame(flushTokens);
+              }
+              return;
+            }
+
+            if (eventName === 'done') {
+              if (rafIdRef.current !== null) {
+                window.cancelAnimationFrame(rafIdRef.current);
+                rafIdRef.current = null;
+              }
+              const leftover = tokenBufferRef.current;
+              tokenBufferRef.current = '';
+              setMessages((prev) =>
+                prev.map((msg) =>
+                  msg.id === assistantMsgId
+                    ? {
+                        ...msg,
+                        content: String(data.content ?? msg.content + leftover),
+                        tool_events:
+                          (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
+                        cards: (data.cards as CardData[] | undefined) ?? msg.cards,
+                        pending_hitl:
+                          (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
+                      }
+                    : msg,
+                ),
+              );
+              return;
+            }
+
+            setMessages((prev) =>
+              prev.map((msg) => {
+                if (msg.id !== assistantMsgId) return msg;
+                if (eventName === 'tool_started') {
+                  const nextEvents: ToolEvent[] = [
+                    ...(msg.tool_events ?? []),
+                    { tool: String(data.tool ?? 'tool'), status: 'running' },
+                  ];
+                  return { ...msg, tool_events: nextEvents };
+                }
+                if (eventName === 'tool_finished') {
+                  const toolName = String(data.tool ?? 'tool');
+                  const updated = [...(msg.tool_events ?? [])];
+                  const idx = updated.findIndex(
+                    (e) => e.tool === toolName && e.status === 'running',
+                  );
+                  const entry: ToolEvent = {
+                    tool: toolName,
+                    ok: Boolean(data.ok),
+                    summary: data.summary ? String(data.summary) : undefined,
+                    error: data.error ? String(data.error) : undefined,
+                    status: data.ok ? 'done' : 'error',
+                  };
+                  if (idx >= 0) updated[idx] = entry;
+                  else updated.push(entry);
+                  return { ...msg, tool_events: updated };
+                }
+                if (eventName === 'confirmation_required') {
+                  return { ...msg, pending_hitl: data as unknown as HITLRequest };
+                }
+                if (eventName === 'error') {
+                  setStreamError(String(data.message ?? 'Error occurred'));
+                  return msg;
+                }
+                return msg;
+              }),
+            );
+          },
+        );
+
+        // Update local threads cache immediately instead of forcing a blocking round-trip
+        queryClient.setQueriesData<
+          InfiniteData<{
+            threads: ThreadSummary[];
+            next_cursor?: string | null;
+            has_more?: boolean;
+          }>
+        >({ queryKey: ['threads', user?.user_id] }, (old) => {
+          if (!old || old.pages.length === 0) return old;
+          const nowIso = new Date().toISOString();
+          const existing = old.pages
+            .flatMap((p) => p.threads)
+            .find((t) => t.thread_id === activeThreadId);
+          const updatedItem: ThreadSummary = existing
+            ? { ...existing, updated_at: nowIso }
+            : {
+                thread_id: activeThreadId,
+                title: trimmed.slice(0, 80),
+                active_role: user?.role ?? 'COACH',
+                updated_at: nowIso,
+              };
+          const pages = old.pages.map((p, idx) => {
+            const filtered = p.threads.filter((t) => t.thread_id !== activeThreadId);
+            return idx === 0
+              ? { ...p, threads: [updatedItem, ...filtered] }
+              : { ...p, threads: filtered };
+          });
+          return { ...old, pages };
+        });
+        void queryClient.invalidateQueries({ queryKey: ['unread-count'] });
+      } catch (err) {
+        if (controller.signal.aborted) {
+          if (activeThreadRef.current === activeThreadId) {
             setMessages((prev) =>
               prev.map((msg) =>
-                msg.id === assistantMsgId
-                  ? {
-                      ...msg,
-                      content: String(data.content ?? msg.content + leftover),
-                      tool_events: (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
-                      cards: (data.cards as CardData[] | undefined) ?? msg.cards,
-                      pending_hitl:
-                        (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
-                    }
+                msg.id === assistantMsgId && !msg.content
+                  ? { ...msg, content: 'Response stream stopped by user.' }
                   : msg,
               ),
             );
-            return;
           }
-
+        } else if (activeThreadRef.current === activeThreadId) {
+          const msgText = err instanceof Error ? err.message : 'Unable to reach server';
           setMessages((prev) =>
-            prev.map((msg) => {
-              if (msg.id !== assistantMsgId) return msg;
-              if (eventName === 'tool_started') {
-                const nextEvents: ToolEvent[] = [
-                  ...(msg.tool_events ?? []),
-                  { tool: String(data.tool ?? 'tool'), status: 'running' },
-                ];
-                return { ...msg, tool_events: nextEvents };
-              }
-              if (eventName === 'tool_finished') {
-                const toolName = String(data.tool ?? 'tool');
-                const updated = [...(msg.tool_events ?? [])];
-                const idx = updated.findIndex((e) => e.tool === toolName && e.status === 'running');
-                const entry: ToolEvent = {
-                  tool: toolName,
-                  ok: Boolean(data.ok),
-                  summary: data.summary ? String(data.summary) : undefined,
-                  error: data.error ? String(data.error) : undefined,
-                  status: data.ok ? 'done' : 'error',
-                };
-                if (idx >= 0) updated[idx] = entry;
-                else updated.push(entry);
-                return { ...msg, tool_events: updated };
-              }
-              if (eventName === 'confirmation_required') {
-                return { ...msg, pending_hitl: data as unknown as HITLRequest };
-              }
-              if (eventName === 'error') {
-                setStreamError(String(data.message ?? 'Error occurred'));
-                return msg;
-              }
-              return msg;
-            }),
-          );
-        },
-      );
-
-      // Update local threads cache immediately instead of forcing a blocking round-trip
-      queryClient.setQueriesData<
-        InfiniteData<{ threads: ThreadSummary[]; next_cursor?: string | null; has_more?: boolean }>
-      >({ queryKey: ['threads', user?.user_id] }, (old) => {
-        if (!old || old.pages.length === 0) return old;
-        const nowIso = new Date().toISOString();
-        const existing = old.pages
-          .flatMap((p) => p.threads)
-          .find((t) => t.thread_id === activeThreadId);
-        const updatedItem: ThreadSummary = existing
-          ? { ...existing, updated_at: nowIso }
-          : {
-              thread_id: activeThreadId,
-              title: trimmed.slice(0, 80),
-              active_role: user?.role ?? 'COACH',
-              updated_at: nowIso,
-            };
-        const pages = old.pages.map((p, idx) => {
-          const filtered = p.threads.filter((t) => t.thread_id !== activeThreadId);
-          return idx === 0
-            ? { ...p, threads: [updatedItem, ...filtered] }
-            : { ...p, threads: filtered };
-        });
-        return { ...old, pages };
-      });
-      void queryClient.invalidateQueries({ queryKey: ['unread-count'] });
-    } catch (err) {
-      if (controller.signal.aborted) {
-        if (activeThreadRef.current === activeThreadId) {
-          setMessages((prev) =>
-            prev.map((msg) =>
-              msg.id === assistantMsgId && !msg.content
-                ? { ...msg, content: 'Response stream stopped by user.' }
-                : msg,
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? {
+                    ...m,
+                    tool_events: (m.tool_events ?? []).map((ev) =>
+                      ev.status === 'running'
+                        ? { ...ev, status: 'error', ok: false, error: 'Connection interrupted' }
+                        : ev,
+                    ),
+                  }
+                : m,
             ),
           );
+          setStreamError(msgText);
+          setLastFailedSend({ message: trimmed, key: idempotencyKey, assistantMsgId });
         }
-      } else if (activeThreadRef.current === activeThreadId) {
-        const msg = err instanceof Error ? err.message : 'Unable to reach server';
-        setStreamError(msg);
-        setLastFailedSend({ message: trimmed, key: idempotencyKey });
+      } finally {
+        window.clearTimeout(wakingTimer);
+        if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
+        if (activeThreadRef.current === activeThreadId) {
+          setStreaming(false);
+          setConnectionStatus('idle');
+          abortRef.current = null;
+          textareaRef.current?.focus();
+        }
       }
-    } finally {
-      window.clearTimeout(wakingTimer);
-      if (rafIdRef.current !== null) {
-        window.cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
+    },
+    [queryClient, streaming, threadId, user?.role, user?.user_id],
+  );
+
+  // Automatically resume a failed send when network connectivity comes back (ChatGPT-style)
+  useEffect(() => {
+    const onOnline = () => {
+      if (lastFailedSend && !streaming) {
+        void sendMessage(lastFailedSend.message, lastFailedSend.key, lastFailedSend.assistantMsgId);
       }
-      if (activeThreadRef.current === activeThreadId) {
-        setStreaming(false);
-        setWakingServer(false);
-        abortRef.current = null;
-        textareaRef.current?.focus();
-      }
-    }
-  };
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [lastFailedSend, streaming, sendMessage]);
 
   const handleStop = () => {
     abortRef.current?.abort();
@@ -1125,7 +1193,7 @@ export default function ChatWorkspace() {
                     key={msg.id}
                     msg={msg}
                     isStreamingRow={streaming && idx === messages.length - 1}
-                    wakingServer={wakingServer}
+                    connectionStatus={connectionStatus}
                     userInitial={userInitial}
                     isCopied={copiedMsgId === msg.id}
                     onCopy={(id, text) => void handleCopyMessage(id, text)}
@@ -1212,7 +1280,13 @@ export default function ChatWorkspace() {
                     type="button"
                     className="btn"
                     style={{ minHeight: '36px', padding: '0 10px' }}
-                    onClick={() => void sendMessage(lastFailedSend.message, lastFailedSend.key)}
+                    onClick={() =>
+                      void sendMessage(
+                        lastFailedSend.message,
+                        lastFailedSend.key,
+                        lastFailedSend.assistantMsgId,
+                      )
+                    }
                   >
                     <RotateCcw size={14} strokeWidth={1.75} />
                     <span>Retry</span>

@@ -7,9 +7,10 @@ import json
 from typing import Any
 
 from app.agents.guardrail_node import EventCallback, guarded_tool_call
-from app.agents.prompts import load_prompt
+from app.agents.prompts import get_charter_version, load_agent_prompt
 from app.agents.state import AgentState
 from app.auth.models import CallerContext
+from app.guardrail.policy import check_tool_role
 from app.llm.base import LLMMessage, LLMProviderError, LLMToolDefinition
 from app.llm.router import LLMRouter, TokenBudgetExceededError
 from app.mcp_server.client import MCPToolClient
@@ -69,9 +70,11 @@ AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _tool_defs_for_agent(agent_name: str) -> list[LLMToolDefinition]:
+def _tool_defs_for_agent(agent_name: str, caller: CallerContext | None = None) -> list[LLMToolDefinition]:
     defs: list[LLMToolDefinition] = []
     for name in AGENT_TOOL_GROUPS[agent_name]:
+        if caller is not None and not check_tool_role(caller, name).allowed:
+            continue
         spec = TOOL_REGISTRY[name]
         schema = spec.input_model.model_json_schema()
         defs.append(
@@ -100,10 +103,13 @@ async def run_specialist(
     tool_depth = int(state.get("tool_depth", 0))
     max_tool_depth = int(state.get("max_tool_depth", 25))
 
+    tool_defs = _tool_defs_for_agent(agent_name, caller)
+    permitted_summary = "\n".join(f"- {t.name}: {t.description}" for t in tool_defs) or "- (none permitted)"
     system_prompt = (
-        f"{load_prompt(agent_name)}\n\n"
+        f"{load_agent_prompt(agent_name)}\n\n"
         f"Verified Caller Context: role={caller.role.value}, user_id={caller.user_id}, "
-        f"trainer_id={caller.trainer_id}."
+        f"trainer_id={caller.trainer_id}, charter_version={get_charter_version()}.\n"
+        f"Permitted tools for this role:\n{permitted_summary}"
     )
     user_task = state.get("routing_reason") or ""
     llm_messages: list[LLMMessage] = [LLMMessage(role="system", content=system_prompt)]
@@ -114,7 +120,6 @@ async def run_specialist(
     if user_task:
         llm_messages.append(LLMMessage(role="user", content=f"Supervisor assignment: {user_task}"))
 
-    tool_defs = _tool_defs_for_agent(agent_name)
     collected_outputs = list(state.get("specialist_outputs", []))
     collected_events = list(state.get("tool_events", []))
     collected_cards = list(state.get("cards", []))

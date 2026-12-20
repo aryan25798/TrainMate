@@ -40,6 +40,17 @@ _ROLE_BY_ACCESS: dict[str, str] = {
 
 
 @asynccontextmanager
+async def savepoint(conn: Any) -> AsyncIterator[None]:
+    """Create a PostgreSQL SAVEPOINT so UniqueViolation never aborts the outer transaction."""
+    tx_fn = getattr(conn, "transaction", None)
+    if callable(tx_fn):
+        async with tx_fn():
+            yield
+    else:
+        yield
+
+
+@asynccontextmanager
 async def rls_transaction(
     pool: AsyncConnectionPool[AsyncConnection[dict[str, Any]]],
     caller: CallerContext | None,

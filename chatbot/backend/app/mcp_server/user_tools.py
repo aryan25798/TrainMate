@@ -10,6 +10,7 @@ from psycopg import errors as pg_errors
 from app.auth.models import CallerContext, Role
 from app.auth.passwords import hash_password
 from app.db import user_repo
+from app.db.transactions import savepoint
 from app.mcp_server.schemas import (
     CreateUserInput,
     DeleteUserInput,
@@ -54,14 +55,15 @@ async def tool_create_user(
         )
     pw_hash = hash_password(args.password)
     try:
-        created = await user_repo.create_user_row(
-            conn,
-            name=args.name,
-            email=args.email,
-            password_hash=pw_hash,
-            role=args.role,
-            updated_by=caller.user_id,
-        )
+        async with savepoint(conn):
+            created = await user_repo.create_user_row(
+                conn,
+                name=args.name,
+                email=args.email,
+                password_hash=pw_hash,
+                role=args.role,
+                updated_by=caller.user_id,
+            )
     except pg_errors.UniqueViolation:
         return ToolExecutionResult(
             ok=False,
@@ -114,14 +116,15 @@ async def tool_update_user(
                 )
 
     try:
-        updated = await user_repo.update_user_fields(
-            conn,
-            args.user_id,
-            name=args.name,
-            email=args.email,
-            role=args.role,
-            updated_by=caller.user_id,
-        )
+        async with savepoint(conn):
+            updated = await user_repo.update_user_fields(
+                conn,
+                args.user_id,
+                name=args.name,
+                email=args.email,
+                role=args.role,
+                updated_by=caller.user_id,
+            )
     except pg_errors.UniqueViolation:
         return ToolExecutionResult(
             ok=False,

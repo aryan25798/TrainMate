@@ -9,6 +9,7 @@ from psycopg import errors as pg_errors
 
 from app.auth.models import CallerContext, Role
 from app.db import email_repo, user_repo
+from app.db.transactions import savepoint
 from app.mcp_server.schemas import (
     CheckDuplicateCohortInput,
     ListUnprocessedEmailsInput,
@@ -82,16 +83,17 @@ async def tool_record_sync_outcome(
             error=ToolErrorModel(code=ToolErrorCode.FORBIDDEN, message="Only COACH can record email sync outcomes"),
         )
     try:
-        row = await email_repo.insert_sync_log(
-            conn,
-            email_id=args.email_id,
-            coach_user_id=caller.user_id,
-            cohort_id=args.cohort_id,
-            cohort_code=args.cohort_code,
-            fingerprint=args.fingerprint,
-            outcome=args.outcome,
-            details=args.details,
-        )
+        async with savepoint(conn):
+            row = await email_repo.insert_sync_log(
+                conn,
+                email_id=args.email_id,
+                coach_user_id=caller.user_id,
+                cohort_id=args.cohort_id,
+                cohort_code=args.cohort_code,
+                fingerprint=args.fingerprint,
+                outcome=args.outcome,
+                details=args.details,
+            )
     except pg_errors.UniqueViolation:
         return ToolExecutionResult(
             ok=False,

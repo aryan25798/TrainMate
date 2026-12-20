@@ -81,6 +81,32 @@ SQL_STATEMENTS_PER_REQUEST = Histogram(
     "SQL statements executed per request",
     buckets=(1, 3, 5, 10, 15, 25, 40, 60, 100),
 )
+SCOPE_DIRECT_REPLIES_TOTAL = Counter(
+    "tm_chatbot_scope_direct_replies_total",
+    "Direct replies emitted via reply_to_user without calling operational tools",
+    ["role", "charter_version", "provider"],
+)
+SCOPE_LEAKAGE_RATE = Gauge(
+    "tm_chatbot_scope_leakage_rate",
+    "Sampled share of off-topic messages answered instead of declined",
+)
+SCOPE_FALSE_REFUSAL_RATE = Gauge(
+    "tm_chatbot_scope_false_refusal_rate",
+    "Sampled share of in-scope messages declined or deflected",
+)
+SCOPE_CLARIFICATIONS_PER_CONV = Gauge(
+    "tm_chatbot_scope_clarifications_per_conv",
+    "Sampled average clarifying questions per conversation",
+)
+SCOPE_THUMBS_DOWN_RATE = Gauge(
+    "tm_chatbot_scope_thumbs_down_rate",
+    "Sampled thumbs-down feedback rate",
+)
+SCOPE_ALERT_ACTIVE = Gauge(
+    "tm_chatbot_scope_alert_active",
+    "1 when a scope quality alert threshold is breached, 0 otherwise",
+    ["alert_type"],
+)
 
 
 def render_metrics() -> tuple[bytes, str]:

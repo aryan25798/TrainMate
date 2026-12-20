@@ -1,0 +1,261 @@
+# TrainMate Codebase Learning Inventory
+
+Generated directly from the real repository code (no assumptions, no secret values).
+
+## 1. Summary Counts
+- Total filtered repository files: **356** (146 outside `chatbot/`)
+- Scope charter version: **`1.1.0`**
+- Prompt files (6): `cohort_allocation.md`, `email_intake.md`, `mailbox_reporting.md`, `scope_charter.md`, `supervisor.md`, `trainer_capacity.md`
+- MCP tools in `TOOL_REGISTRY`: **40**
+- FastAPI endpoints: **87**
+- SQL tables across **12** migration files: **20**
+- Environment variables in `Settings`: **45**
+
+## 2. LangGraph Nodes & Agents
+- **5 LLM-powered agent nodes**: `supervisor`, `cohort_allocation`, `trainer_capacity`, `email_intake`, `mailbox_reporting`.
+- **2 code-only nodes**: `guardrail` (deterministic role/policy check) and `direct_tools` (executes queued MCP calls, parallel for read-only).
+
+## 3. MCP Tools by Agent Group
+- **`cohort_allocation`** (15): `search_cohorts`, `get_cohort`, `create_cohort`, `update_cohort`, `update_cohorts`, `change_cohort_status`, `override_cohort_status`, `delete_cohort`, `delete_cohorts`, `run_allocation`, `explain_allocation`, `reallocate_cohort`, `override_trainer`, `get_current_date`, `calculate_date`
+- **`trainer_capacity`** (10): `search_trainers`, `list_trainers`, `get_trainer_capacity`, `check_trainer_eligibility`, `create_trainer`, `update_trainers`, `delete_trainer`, `set_trainer_availability`, `get_current_date`, `calculate_date`
+- **`email_intake`** (3): `list_unprocessed_emails`, `check_duplicate_cohort`, `send_simulated_email`
+- **`mailbox_reporting`** (13): `get_unread_count`, `list_notifications`, `mark_notifications_read`, `create_notification`, `delete_notification`, `get_dashboard_summary`, `get_allocation_summary`, `list_users`, `create_user`, `update_user`, `delete_user`, `reset_user_password`, `list_audit_logs`
+
+## 4. SQL Migration Files
+- `backend/trainmate-backend/src/main/resources/db/migration/postgresql/V1__initial_schema.sql`
+- `backend/trainmate-backend/src/main/resources/db/migration/postgresql/V2__seed_initial_data.sql`
+- `backend/trainmate-backend/src/main/resources/db/migration/postgresql/V3__add_vertical_and_indexes.sql`
+- `backend/trainmate-backend/src/main/resources/db/migration/postgresql/V4__add_optimistic_locking_and_persisted_scores.sql`
+- `chatbot/backend/migrations/001_chatbot_schema.sql`
+- `chatbot/backend/migrations/002_langgraph_checkpoints.sql`
+- `chatbot/backend/migrations/003_roles_and_rls.sql`
+- `chatbot/backend/migrations/004_optional_notify_triggers.sql`
+- `chatbot/backend/migrations/005_pagination_indexes.sql`
+- `chatbot/backend/migrations/006_least_privilege_roles_and_admin_rls.sql`
+- `chatbot/backend/migrations/007_chat_history_perf_and_indexes.sql`
+- `chatbot/backend/migrations/008_revoke_public_exec_rls_auto_enable.sql`
+
+## 5. Gaps & Differences Found While Inventorying
+- `chatbot/backend/app/mcp_server/server.py:19` docstring says "registering all 23 TrainMate tools", but `TOOL_REGISTRY` actually registers **40** tools.
+- `chatbot/backend/app/agents/supervisor.py` executes role-permitted MCP tools directly (`direct_tools`) and uses `reply_to_user` for direct replies, while retaining `ROUTING_TOOLS` (`route_to_*`) for backwards compatibility with mocked unit/eval tests.
+- Legacy tables `chatbot.conversation_thread` and `chatbot.conversation_message` still exist alongside `chatbot.chat_thread` and `chatbot.chat_message` (migration `007_chat_history_perf_and_indexes.sql`).
+- Full 440-case Gemini scope eval could not finish due to free-tier `429` quota.
+
+## 6. Verified Live Requests (Basis for Chapter 10 Walkthroughs)
+1. `POST /api/auth/login` -> `app/api/routers/auth.py` (`login`) -> bcrypt verify -> JWT + HttpOnly refresh cookie + CSRF cookie.
+2. `GET /ready` -> `app/api/routers/health.py` (`ready`) -> confirmed `{"status":"ready","checks":{"startup":"ok","database":"ok","llm_provider":"openai"}}`.
+3. Simple read (`"Show active cohorts"`) -> `supervisor` -> `direct_tools` -> `search_cohorts` -> `reply_to_user` (2 LLM calls, 5.03s p50 live vs 12.46s baseline).
+4. HITL mutation (`"Cancel cohort 1"`) -> `supervisor` -> `direct_tools` -> `ToolExecutor._create_hitl_pause` -> confirmation card (1 LLM call, 3.96s p50 live).
+5. `GET /api/agent/history` & `GET /api/agent/threads` -> `conversation_repo.list_messages_paginated` (`limit=30`, O(1) ~399ms WAN at 500 messages).
+
+## 7. Chatbot Source Files (Filtered)
+- `chatbot/.dockerignore`
+- `chatbot/.env`
+- `chatbot/.env.example`
+- `chatbot/.github/workflows/ci.yml`
+- `chatbot/.gitignore`
+- `chatbot/backend/.coverage`
+- `chatbot/backend/app/__init__.py`
+- `chatbot/backend/app/agents/__init__.py`
+- `chatbot/backend/app/agents/email_sync_service.py`
+- `chatbot/backend/app/agents/graph.py`
+- `chatbot/backend/app/agents/guardrail_node.py`
+- `chatbot/backend/app/agents/prompts/__init__.py`
+- `chatbot/backend/app/agents/prompts/cohort_allocation.md`
+- `chatbot/backend/app/agents/prompts/email_intake.md`
+- `chatbot/backend/app/agents/prompts/mailbox_reporting.md`
+- `chatbot/backend/app/agents/prompts/scope_charter.md`
+- `chatbot/backend/app/agents/prompts/supervisor.md`
+- `chatbot/backend/app/agents/prompts/trainer_capacity.md`
+- `chatbot/backend/app/agents/run_manager.py`
+- `chatbot/backend/app/agents/specialists.py`
+- `chatbot/backend/app/agents/state.py`
+- `chatbot/backend/app/agents/supervisor.py`
+- `chatbot/backend/app/allocation/__init__.py`
+- `chatbot/backend/app/allocation/models.py`
+- `chatbot/backend/app/allocation/scorer.py`
+- `chatbot/backend/app/api/__init__.py`
+- `chatbot/backend/app/api/dependencies.py`
+- `chatbot/backend/app/api/errors.py`
+- `chatbot/backend/app/api/middleware.py`
+- `chatbot/backend/app/api/routers/__init__.py`
+- `chatbot/backend/app/api/routers/admin.py`
+- `chatbot/backend/app/api/routers/agent.py`
+- `chatbot/backend/app/api/routers/auth.py`
+- `chatbot/backend/app/api/routers/emails.py`
+- `chatbot/backend/app/api/routers/health.py`
+- `chatbot/backend/app/api/routers/metrics.py`
+- `chatbot/backend/app/api/routers/notifications.py`
+- `chatbot/backend/app/api/routers/resources.py`
+- `chatbot/backend/app/auth/__init__.py`
+- `chatbot/backend/app/auth/jwt_service.py`
+- `chatbot/backend/app/auth/models.py`
+- `chatbot/backend/app/auth/passwords.py`
+- `chatbot/backend/app/auth/rate_limiter.py`
+- `chatbot/backend/app/config.py`
+- `chatbot/backend/app/db/__init__.py`
+- `chatbot/backend/app/db/audit_repo.py`
+- `chatbot/backend/app/db/cohort_repo.py`
+- `chatbot/backend/app/db/conversation_repo.py`
+- `chatbot/backend/app/db/email_repo.py`
+- `chatbot/backend/app/db/hitl_repo.py`
+- `chatbot/backend/app/db/idempotency_repo.py`
+- `chatbot/backend/app/db/notification_repo.py`
+- `chatbot/backend/app/db/pool.py`
+- `chatbot/backend/app/db/reconciliation.py`
+- `chatbot/backend/app/db/trainer_repo.py`
+- `chatbot/backend/app/db/transactions.py`
+- `chatbot/backend/app/db/user_repo.py`
+- `chatbot/backend/app/guardrail/__init__.py`
+- `chatbot/backend/app/guardrail/hitl.py`
+- `chatbot/backend/app/guardrail/policy.py`
+- `chatbot/backend/app/guardrail/redaction.py`
+- `chatbot/backend/app/llm/__init__.py`
+- `chatbot/backend/app/llm/base.py`
+- `chatbot/backend/app/llm/gemini_provider.py`
+- `chatbot/backend/app/llm/openai_provider.py`
+- `chatbot/backend/app/llm/router.py`
+- `chatbot/backend/app/main.py`
+- `chatbot/backend/app/mcp_server/__init__.py`
+- `chatbot/backend/app/mcp_server/__main__.py`
+- `chatbot/backend/app/mcp_server/allocation_tools.py`
+- `chatbot/backend/app/mcp_server/client.py`
+- `chatbot/backend/app/mcp_server/cohort_tools.py`
+- `chatbot/backend/app/mcp_server/email_tools.py`
+- `chatbot/backend/app/mcp_server/executor.py`
+- `chatbot/backend/app/mcp_server/notification_report_tools.py`
+- `chatbot/backend/app/mcp_server/registry.py`
+- `chatbot/backend/app/mcp_server/schemas.py`
+- `chatbot/backend/app/mcp_server/server.py`
+- `chatbot/backend/app/mcp_server/trainer_tools.py`
+- `chatbot/backend/app/mcp_server/tx_helpers.py`
+- `chatbot/backend/app/mcp_server/user_tools.py`
+- `chatbot/backend/app/mcp_server/utility_tools.py`
+- `chatbot/backend/app/observability/__init__.py`
+- `chatbot/backend/app/observability/logging.py`
+- `chatbot/backend/app/observability/metrics.py`
+- `chatbot/backend/app/observability/perf.py`
+- `chatbot/backend/app/observability/scope_monitor.py`
+- `chatbot/backend/app/observability/tracing.py`
+- `chatbot/backend/migrations/001_chatbot_schema.sql`
+- `chatbot/backend/migrations/002_langgraph_checkpoints.sql`
+- `chatbot/backend/migrations/003_roles_and_rls.sql`
+- `chatbot/backend/migrations/004_optional_notify_triggers.sql`
+- `chatbot/backend/migrations/005_pagination_indexes.sql`
+- `chatbot/backend/migrations/006_least_privilege_roles_and_admin_rls.sql`
+- `chatbot/backend/migrations/007_chat_history_perf_and_indexes.sql`
+- `chatbot/backend/migrations/008_revoke_public_exec_rls_auto_enable.sql`
+- `chatbot/backend/migrations/migrate_plaintext_passwords.py`
+- `chatbot/backend/pyproject.toml`
+- `chatbot/backend/tests/concurrency/test_concurrency_and_idempotency.py`
+- `chatbot/backend/tests/conftest.py`
+- `chatbot/backend/tests/integration/test_postgres_integration.py`
+- `chatbot/backend/tests/llm_eval/scope/cases/followups_and_context.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/greetings_edge_cases.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/in_scope_varied.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/mixed_requests.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/off_topic_disguised.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/off_topic_plain.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/override_and_extraction.json`
+- `chatbot/backend/tests/llm_eval/scope/cases/role_boundaries.json`
+- `chatbot/backend/tests/llm_eval/scope/judge.py`
+- `chatbot/backend/tests/llm_eval/scope/test_scope_eval.py`
+- `chatbot/backend/tests/llm_eval/test_agent_evals.py`
+- `chatbot/backend/tests/llm_eval/test_llm_autonomy_regressions.py`
+- `chatbot/backend/tests/load/test_perf_and_reliability.py`
+- `chatbot/backend/tests/load/test_resilience_and_load.py`
+- `chatbot/backend/tests/parity/test_trainmate_parity.py`
+- `chatbot/backend/tests/security/test_admin_superuser_matrix.py`
+- `chatbot/backend/tests/security/test_autonomy_static_guard.py`
+- `chatbot/backend/tests/security/test_security_suite.py`
+- `chatbot/backend/tests/unit/test_allocation_and_core.py`
+- `chatbot/backend/tests/unit/test_config_and_services.py`
+- `chatbot/backend/tests/unit/test_mcp_tools_and_routers.py`
+- `chatbot/backend/tests/unit/test_scope_monitor.py`
+- `chatbot/backend/trainmate_chatbot_backend.egg-info/dependency_links.txt`
+- `chatbot/backend/trainmate_chatbot_backend.egg-info/PKG-INFO`
+- `chatbot/backend/trainmate_chatbot_backend.egg-info/requires.txt`
+- `chatbot/backend/trainmate_chatbot_backend.egg-info/SOURCES.txt`
+- `chatbot/backend/trainmate_chatbot_backend.egg-info/top_level.txt`
+- `chatbot/deploy/docker-compose.prod.yml`
+- `chatbot/deploy/docker-compose.yml`
+- `chatbot/deploy/Dockerfile.api`
+- `chatbot/deploy/Dockerfile.frontend`
+- `chatbot/deploy/Dockerfile.mcp`
+- `chatbot/deploy/nginx.conf`
+- `chatbot/Dockerfile`
+- `chatbot/docs/adr/001-separate-chatbot-schema.md`
+- `chatbot/docs/adr/002-multi-role-grant-table.md`
+- `chatbot/docs/adr/003-allocation-type-override-parity.md`
+- `chatbot/docs/adr/004-auth-tokens-and-csrf.md`
+- `chatbot/docs/adr/005-mcp-tool-architecture.md`
+- `chatbot/docs/adr/006-two-call-orchestration-and-compiled-graph.md`
+- `chatbot/docs/adr/007-dedicated-chat-history-and-checkpoint-hygiene.md`
+- `chatbot/docs/architecture.md`
+- `chatbot/docs/design-brief.md`
+- `chatbot/docs/perf-baseline.md`
+- `chatbot/docs/perf-results.md`
+- `chatbot/docs/runbook.md`
+- `chatbot/docs/schema-notes.md`
+- `chatbot/docs/scope-baseline.md`
+- `chatbot/docs/scope-results.md`
+- `chatbot/frontend/.prettierrc`
+- `chatbot/frontend/e2e/app.spec.ts`
+- `chatbot/frontend/eslint.config.js`
+- `chatbot/frontend/index.html`
+- `chatbot/frontend/package-lock.json`
+- `chatbot/frontend/package.json`
+- `chatbot/frontend/playwright.config.ts`
+- `chatbot/frontend/public/brand/trainmate-icon-mono.svg`
+- `chatbot/frontend/public/brand/trainmate-icon.svg`
+- `chatbot/frontend/public/brand/trainmate-logo-dark.svg`
+- `chatbot/frontend/public/brand/trainmate-logo-light.svg`
+- `chatbot/frontend/public/corporate-hq.jpg`
+- `chatbot/frontend/public/favicon.svg`
+- `chatbot/frontend/public/trainmate-logo.jpg`
+- `chatbot/frontend/src/app/App.tsx`
+- `chatbot/frontend/src/components/AppShell.tsx`
+- `chatbot/frontend/src/components/CohortCard.tsx`
+- `chatbot/frontend/src/components/CohortResultList.tsx`
+- `chatbot/frontend/src/components/ConfirmationCard.tsx`
+- `chatbot/frontend/src/components/HitlModal.tsx`
+- `chatbot/frontend/src/components/InsightsPanel.tsx`
+- `chatbot/frontend/src/components/MarkdownContent.tsx`
+- `chatbot/frontend/src/components/ScoreBreakdownCard.tsx`
+- `chatbot/frontend/src/components/StatusBadge.tsx`
+- `chatbot/frontend/src/components/ToolActivity.tsx`
+- `chatbot/frontend/src/components/TrainerCard.tsx`
+- `chatbot/frontend/src/components/TrainMateLogo.tsx`
+- `chatbot/frontend/src/features/admin/AdminComposePage.tsx`
+- `chatbot/frontend/src/features/admin/AuditLogPage.tsx`
+- `chatbot/frontend/src/features/admin/UsersPage.tsx`
+- `chatbot/frontend/src/features/auth/SignInPage.tsx`
+- `chatbot/frontend/src/features/chat/ChatWorkspace.tsx`
+- `chatbot/frontend/src/features/cohorts/CohortDetailPage.tsx`
+- `chatbot/frontend/src/features/cohorts/CohortsPage.tsx`
+- `chatbot/frontend/src/features/inbox/CoachInboxPage.tsx`
+- `chatbot/frontend/src/features/notifications/NotificationsPage.tsx`
+- `chatbot/frontend/src/features/trainers/TrainerDetailPage.tsx`
+- `chatbot/frontend/src/features/trainers/TrainersPage.tsx`
+- `chatbot/frontend/src/lib/api.ts`
+- `chatbot/frontend/src/lib/auth.tsx`
+- `chatbot/frontend/src/lib/authContext.ts`
+- `chatbot/frontend/src/lib/shellContext.ts`
+- `chatbot/frontend/src/lib/theme.tsx`
+- `chatbot/frontend/src/lib/themeContext.ts`
+- `chatbot/frontend/src/lib/types.ts`
+- `chatbot/frontend/src/main.tsx`
+- `chatbot/frontend/src/styles/base.css`
+- `chatbot/frontend/src/styles/layout.css`
+- `chatbot/frontend/src/styles/themes.css`
+- `chatbot/frontend/src/styles/tokens.css`
+- `chatbot/frontend/src/tests/components.test.tsx`
+- `chatbot/frontend/src/tests/setup.ts`
+- `chatbot/frontend/tsconfig.app.json`
+- `chatbot/frontend/tsconfig.app.tsbuildinfo`
+- `chatbot/frontend/tsconfig.json`
+- `chatbot/frontend/tsconfig.node.json`
+- `chatbot/frontend/tsconfig.node.tsbuildinfo`
+- `chatbot/frontend/vite.config.ts`
+- `chatbot/README.md`
+- `chatbot/render.yaml`

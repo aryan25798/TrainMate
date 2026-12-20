@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.agents.email_sync_service import EmailSyncService
 from app.agents.graph import AgentOrchestrator
+from app.agents.run_manager import ChatRunManager
 from app.api.errors import register_exception_handlers
 from app.api.middleware import (
     BodyLimitAndSpoofGuardMiddleware,
@@ -93,6 +94,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.mcp_client = mcp_client
         app.state.orchestrator = orchestrator
         app.state.email_sync = email_sync
+        app.state.run_manager = ChatRunManager()
         app.state.cold_start_ms = round((time.perf_counter() - t_boot) * 1000.0, 2)
         app.state.ready = True
 

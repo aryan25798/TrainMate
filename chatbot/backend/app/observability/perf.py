@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.agents.prompts import get_charter_version
 from app.observability.logging import get_logger
 from app.observability.metrics import SQL_STATEMENTS_PER_REQUEST
 
@@ -67,6 +68,7 @@ class RequestPerfTracker:
         return {
             "request_id": self.request_id,
             "route": self.route,
+            "charter_version": get_charter_version(),
             "total_ms": total_ms,
             "stages_ms": self.stages_ms,
             "llm_call_count": len(self.llm_calls),

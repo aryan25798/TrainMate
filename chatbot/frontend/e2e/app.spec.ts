@@ -816,3 +816,59 @@ test('New-chat skips stale history fetch and rapid chat-switching is race-free',
   await expect(page.getByText('Fast thread message')).toBeVisible();
   await expect(page.getByText('Slow thread message')).toHaveCount(0);
 });
+
+test('Retry reuses single assistant bubble and sends same Idempotency-Key', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installApiRoutes(page);
+
+  const seenKeys: string[] = [];
+  let attempt = 0;
+
+  await page.route('**/api/agent/chat', async (route) => {
+    attempt += 1;
+    seenKeys.push(route.request().headers()['idempotency-key'] ?? '');
+    if (attempt === 1) {
+      return route.fulfill({
+        status: 400,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 'temporary_failure', message: 'Network drop simulated' }),
+      });
+    }
+    const sse = [
+      `event: started\ndata: ${JSON.stringify({ thread_id: 't-retry', request_id: 'r2' })}\n\n`,
+      `event: token\ndata: ${JSON.stringify({ delta: 'Recovered cleanly after retry.' })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({
+        thread_id: 't-retry',
+        content: 'Recovered cleanly after retry.',
+        tool_events: [],
+        cards: [],
+        pending_hitl: null,
+      })}\n\n`,
+    ].join('');
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: sse,
+    });
+  });
+
+  await page.goto('/');
+  await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
+  await page.getByLabel('Password', { exact: true }).fill('coach123');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+
+  await page.getByLabel('Message', { exact: true }).fill('Add trainers');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect(page.getByText('Network drop simulated')).toBeVisible();
+
+  // Click Retry -> must reuse the existing assistant bubble and keep the exact same Idempotency-Key
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByText('Recovered cleanly after retry.')).toBeVisible();
+
+  expect(seenKeys.length).toBe(2);
+  expect(seenKeys[0]).toBeTruthy();
+  expect(seenKeys[1]).toBe(seenKeys[0]);
+  // Total message rows = 1 user + 1 assistant (NO duplicate empty TrainMate bubble!)
+  expect(await page.locator('[data-testid="chat-message-row"]').count()).toBe(2);
+});

@@ -12,6 +12,7 @@ from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
 from app.auth.passwords import hash_password
 from app.db import cohort_repo, notification_repo, trainer_repo, user_repo
+from app.db.transactions import savepoint
 from app.guardrail.policy import assert_cohort_read_access, assert_trainer_read_access
 from app.mcp_server.schemas import (
     CheckTrainerEligibilityInput,
@@ -243,14 +244,15 @@ async def tool_create_trainer(
         )
     pw_hash = hash_password(args.password)
     try:
-        user_row = await user_repo.create_user_row(
-            conn,
-            name=args.name,
-            email=args.email,
-            password_hash=pw_hash,
-            role=Role.TRAINER.value,
-            updated_by=caller.user_id,
-        )
+        async with savepoint(conn):
+            user_row = await user_repo.create_user_row(
+                conn,
+                name=args.name,
+                email=args.email,
+                password_hash=pw_hash,
+                role=Role.TRAINER.value,
+                updated_by=caller.user_id,
+            )
     except pg_errors.UniqueViolation:
         return ToolExecutionResult(
             ok=False,
@@ -319,13 +321,14 @@ async def tool_update_trainers(
             )
         if entry.name is not None or entry.email is not None:
             try:
-                await user_repo.update_user_fields(
-                    conn,
-                    int(cur["user_id"]),
-                    name=entry.name,
-                    email=entry.email,
-                    updated_by=caller.user_id,
-                )
+                async with savepoint(conn):
+                    await user_repo.update_user_fields(
+                        conn,
+                        int(cur["user_id"]),
+                        name=entry.name,
+                        email=entry.email,
+                        updated_by=caller.user_id,
+                    )
             except pg_errors.UniqueViolation:
                 return ToolExecutionResult(
                     ok=False,
