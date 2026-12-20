@@ -442,7 +442,7 @@ export function AppShell({ children }: AppShellProps) {
                     type="search"
                     value={threadSearch}
                     onChange={(e) => setThreadSearch(e.target.value)}
-                    placeholder="Filter chats..."
+                    placeholder="Search chats"
                     aria-label="Filter recent chats"
                     className="input"
                     style={{
@@ -464,10 +464,10 @@ export function AppShell({ children }: AppShellProps) {
                   }}
                 >
                   {threadsQuery.isLoading || threadsQuery.isFetching
-                    ? 'Loading conversations...'
+                    ? 'Loading...'
                     : debouncedThreadSearch
-                      ? 'No matching conversations'
-                      : 'No conversations yet'}
+                      ? 'No matches'
+                      : 'No chats yet'}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>

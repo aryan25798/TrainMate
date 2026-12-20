@@ -230,7 +230,7 @@ test('Two-section login, welcome screen, chat turn, sidebar collapse, HITL, emai
   await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
   await page.getByLabel('Password', { exact: true }).fill('coach123');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Hello! Welcome to TrainMate.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
 
   // WCAG 2.2 AA check on Welcome & Chat Workspace
   const axeChat = await new AxeBuilder({ page })
@@ -312,7 +312,7 @@ for (const vp of RESPONSIVE_VIEWPORTS) {
     await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
     await page.getByLabel('Password', { exact: true }).fill('coach123');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Hello! Welcome to TrainMate.' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
 
     const workspaceOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
@@ -332,7 +332,7 @@ test('No horizontal overflow at 200% browser zoom on 1280px desktop', async ({ p
   await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
   await page.getByLabel('Password', { exact: true }).fill('coach123');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Hello! Welcome to TrainMate.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
 
   const zoomOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth,
@@ -794,7 +794,7 @@ test('New-chat skips stale history fetch and rapid chat-switching is race-free',
   await page.getByLabel('Email or Login ID').fill('coach01@cognizant.com');
   await page.getByLabel('Password', { exact: true }).fill('coach123');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Hello! Welcome to TrainMate.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
 
   // Clicking + New Chat must not fire /api/agent/history on the fresh local UUID
   const countBeforeNew = historyRequests.length;

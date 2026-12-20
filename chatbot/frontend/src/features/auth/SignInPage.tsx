@@ -46,17 +46,12 @@ export function SignInPage() {
           <TrainMateLogo size={34} pill="Operations" onDark />
         </div>
 
-        <div style={{ position: 'relative', zIndex: 1, maxWidth: '400px' }}>
-          <h2 className="login-brand-statement">Training Operations, Unified.</h2>
-          <p className="login-brand-copy">
-            Coordinate cohorts, deterministic trainer allocations, and coach approvals across
-            Cognizant Learning Academy.
-          </p>
+        <div style={{ position: 'relative', zIndex: 1, maxWidth: '360px' }}>
+          <h2 className="login-brand-statement">TrainMate Operations</h2>
+          <p className="login-brand-copy">Cognizant Learning Academy</p>
         </div>
 
-        <div className="login-brand-meta" style={{ position: 'relative', zIndex: 1 }}>
-          Role-scoped access · Auditable workflows
-        </div>
+        <div />
       </aside>
 
       {/* Mobile / Tablet Compact Header (<1024px) */}
@@ -70,9 +65,9 @@ export function SignInPage() {
           <div className="login-card-header">
             <TrainMateLogo compact size={36} onDark />
             <h1 id="login-heading" className="login-heading">
-              Welcome back
+              Sign in
             </h1>
-            <p className="login-subtitle">Sign in to access your training operations workspace.</p>
+            <p className="login-subtitle">Use your corporate credentials.</p>
           </div>
 
           <form onSubmit={handleSubmit} noValidate className="login-form">
@@ -159,7 +154,7 @@ export function SignInPage() {
                 onChange={(e) => setKeepSignedIn(e.target.checked)}
                 className="login-checkbox"
               />
-              <span>Keep me signed in on this device</span>
+              <span>Keep me signed in</span>
             </label>
 
             {error ? (
@@ -174,9 +169,7 @@ export function SignInPage() {
             </button>
           </form>
 
-          <footer className="login-card-footer">
-            Authorized corporate access only · TrainMate Directory
-          </footer>
+          <footer className="login-card-footer">TrainMate Directory</footer>
         </section>
       </main>
     </div>

@@ -70,7 +70,7 @@ export function InsightsPanel({
   const totalEmails = summary?.total_emails ?? 0;
   const ownTrainer = summary?.trainer_profile ?? null;
 
-  const recentNotifications = (notificationsQuery.data?.notifications ?? []).slice(0, 4);
+  const recentNotifications = (notificationsQuery.data?.notifications ?? []).slice(0, 3);
   const cohortsTitle = isAdmin ? 'Total Cohorts' : isCoach ? 'My Cohorts' : 'Assigned Cohorts';
 
   return (
@@ -98,7 +98,7 @@ export function InsightsPanel({
               style={{ color: 'var(--brand)' }}
               aria-hidden="true"
             />
-            <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>Quick Insights</span>
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>Quick Insights</span>
           </div>
 
           <button
@@ -174,9 +174,10 @@ export function InsightsPanel({
                 </div>
               ) : totalCohorts === 0 ? (
                 <div
-                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
+                  className="num"
+                  style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--ink-muted)' }}
                 >
-                  No cohort data available
+                  0
                 </div>
               ) : (
                 <div
@@ -250,9 +251,14 @@ export function InsightsPanel({
                   </div>
                 ) : totalTrainers === 0 ? (
                   <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
+                    className="num"
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--ink-muted)',
+                    }}
                   >
-                    No trainer data available
+                    0
                   </div>
                 ) : (
                   <div
@@ -343,9 +349,14 @@ export function InsightsPanel({
                   </div>
                 ) : totalCohorts === 0 ? (
                   <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
+                    className="num"
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--ink-muted)',
+                    }}
                   >
-                    No pending allocations
+                    0
                   </div>
                 ) : (
                   <div
@@ -420,9 +431,14 @@ export function InsightsPanel({
                   </div>
                 ) : totalEmails === 0 ? (
                   <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
+                    className="num"
+                    style={{
+                      fontSize: 'var(--text-sm)',
+                      fontWeight: 600,
+                      color: 'var(--ink-muted)',
+                    }}
                   >
-                    No intake emails
+                    0
                   </div>
                 ) : (
                   <div
@@ -507,9 +523,9 @@ export function InsightsPanel({
                   </div>
                 ) : !ownTrainer ? (
                   <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
+                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 2 }}
                   >
-                    No trainer profile available
+                    —
                   </div>
                 ) : (
                   <>
@@ -598,7 +614,7 @@ export function InsightsPanel({
             </div>
           ) : recentNotifications.length === 0 ? (
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-              No recent operational activity.
+              No recent activity
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

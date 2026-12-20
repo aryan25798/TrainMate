@@ -175,14 +175,16 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   return (
     <div className="msg-row-assistant" data-testid="chat-message-row">
-      <TrainMateLogo compact size={28} />
+      <span className="hide-on-xs" style={{ flexShrink: 0 }}>
+        <TrainMateLogo compact size={26} />
+      </span>
       <div className="msg-bubble-assistant">
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: 'var(--space-3)',
+            gap: 'var(--space-2)',
           }}
         >
           <div
@@ -192,7 +194,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               gap: 'var(--space-2)',
             }}
           >
-            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>TrainMate Assistant</span>
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>TrainMate</span>
             {ts ? (
               <span className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
                 {ts}
@@ -898,53 +900,42 @@ export default function ChatWorkspace() {
         {/* Center Floating Liquid Glass Chat Panel */}
         <div className="chat-panel">
           <div className="chat-panel-header">
-            <div
-              style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0 }}
-            >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
               <button
                 type="button"
                 className="btn btn-ghost mobile-menu-btn"
-                style={{ width: '44px', padding: 0, flexShrink: 0 }}
+                style={{ width: '40px', minHeight: '40px', padding: 0, flexShrink: 0 }}
                 onClick={openMobileSidebar}
                 aria-label="Open navigation menu"
               >
                 <Menu size={18} strokeWidth={1.75} />
               </button>
-              <TrainMateLogo compact size={32} />
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+              <TrainMateLogo compact size={26} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <span className="truncate" style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>
+                  TrainMate
+                </span>
+                <span
+                  className="hide-on-xs"
+                  style={{
+                    alignItems: 'center',
+                    gap: '5px',
+                    fontSize: 'var(--text-xs)',
+                    color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                    flexShrink: 0,
+                  }}
                 >
-                  <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>
-                    TrainMate Assistant
-                  </span>
                   <span
+                    aria-hidden="true"
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      fontSize: 'var(--text-xs)',
-                      color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                      width: '6px',
+                      height: '6px',
+                      borderRadius: '50%',
+                      background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
                     }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        width: '7px',
-                        height: '7px',
-                        borderRadius: '50%',
-                        background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
-                      }}
-                    />
-                    <span>{online ? 'Online' : 'Offline'}</span>
-                  </span>
-                </div>
-                <div
-                  className="truncate"
-                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}
-                >
-                  Operations copilot for cohorts, trainers &amp; allocations
-                </div>
+                  />
+                  <span>{online ? 'Online' : 'Offline'}</span>
+                </span>
               </div>
             </div>
 
@@ -952,23 +943,24 @@ export default function ChatWorkspace() {
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 'var(--space-2)',
-                flexWrap: 'wrap',
+                gap: '6px',
+                flexShrink: 0,
               }}
             >
               <button
                 type="button"
                 className="btn"
-                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                style={{ minHeight: '34px', padding: '0 10px', fontSize: 'var(--text-xs)' }}
                 onClick={() => navigate(`/?new=${Date.now()}`)}
+                aria-label="New Chat"
               >
                 <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                <span>New Chat</span>
+                <span className="hide-on-mobile">New Chat</span>
               </button>
               <button
                 type="button"
                 className="btn"
-                style={{ minHeight: '36px', padding: '0 12px', fontSize: 'var(--text-xs)' }}
+                style={{ minHeight: '34px', padding: '0 10px', fontSize: 'var(--text-xs)' }}
                 onClick={() => {
                   if (window.innerWidth >= 1200) {
                     toggleInsightsCollapsed();
@@ -979,15 +971,16 @@ export default function ChatWorkspace() {
                 aria-label="Toggle insights panel"
               >
                 <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                <span>Insights</span>
+                <span className="hide-on-mobile">Insights</span>
               </button>
               {user ? (
                 <span
+                  className="hide-on-mobile"
                   style={{
                     fontSize: '11px',
                     fontWeight: 600,
-                    padding: '4px 9px',
-                    borderRadius: '999px',
+                    padding: '3px 8px',
+                    borderRadius: '6px',
                     background: 'var(--glass-secondary)',
                     border: '1px solid var(--glass-border)',
                     color: 'var(--ink-secondary)',
@@ -1001,6 +994,7 @@ export default function ChatWorkspace() {
                 role="switch"
                 aria-checked={theme === 'dark'}
                 className="theme-pill-switch"
+                style={{ minHeight: '34px', padding: '0 10px' }}
                 onClick={toggleTheme}
                 title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
                 aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
@@ -1010,7 +1004,7 @@ export default function ChatWorkspace() {
                 ) : (
                   <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
                 )}
-                <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+                <span className="hide-on-mobile">{theme === 'dark' ? 'Dark' : 'Light'}</span>
               </button>
             </div>
           </div>
@@ -1034,48 +1028,36 @@ export default function ChatWorkspace() {
               {messages.length === 0 && !historyQuery.isLoading ? (
                 <section
                   style={{
-                    minHeight: 'clamp(280px, 52vh, 520px)',
+                    minHeight: 'clamp(220px, 44vh, 420px)',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
                     textAlign: 'center',
-                    gap: 'var(--space-4)',
-                    maxWidth: '580px',
+                    gap: '14px',
+                    maxWidth: '520px',
                     margin: '0 auto',
-                    padding: 'var(--space-6) var(--space-2)',
+                    padding: '16px 8px',
                   }}
                 >
-                  <TrainMateLogo compact size={48} />
-                  <div>
-                    <h1
-                      style={{
-                        margin: '0 0 8px',
-                        fontSize: 'var(--text-xl)',
-                        fontWeight: 700,
-                        letterSpacing: '-0.02em',
-                      }}
-                    >
-                      Hello! Welcome to TrainMate.
-                    </h1>
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: 'var(--text-sm)',
-                        color: 'var(--ink-secondary)',
-                      }}
-                    >
-                      Your operations assistant is ready. What would you like to manage today?
-                    </p>
-                  </div>
+                  <TrainMateLogo compact size={36} />
+                  <h1
+                    style={{
+                      margin: 0,
+                      fontSize: 'var(--text-lg)',
+                      fontWeight: 600,
+                      letterSpacing: '-0.02em',
+                    }}
+                  >
+                    What can I help with?
+                  </h1>
 
                   <div
                     style={{
                       display: 'flex',
                       flexWrap: 'wrap',
                       justifyContent: 'center',
-                      gap: 'var(--space-2)',
-                      marginTop: 'var(--space-1)',
+                      gap: '8px',
                     }}
                   >
                     {roleSuggestions.map((prompt) => (
@@ -1084,10 +1066,11 @@ export default function ChatWorkspace() {
                         type="button"
                         className="btn"
                         style={{
-                          minHeight: '44px',
+                          minHeight: '38px',
+                          padding: '0 12px',
                           fontSize: 'var(--text-xs)',
-                          borderRadius: 'var(--radius-lg)',
-                          background: 'var(--glass-bg-elevated)',
+                          borderRadius: '8px',
+                          background: 'var(--glass-secondary)',
                           borderColor: 'var(--glass-border)',
                         }}
                         onClick={() => void sendMessage(prompt)}
@@ -1253,7 +1236,7 @@ export default function ChatWorkspace() {
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask TrainMate anything..."
+                placeholder="Message TrainMate..."
                 enterKeyHint="send"
                 maxLength={4000}
               />
@@ -1279,20 +1262,6 @@ export default function ChatWorkspace() {
                 </button>
               )}
             </div>
-            {messages.length > 0 ? (
-              <div className="composer-chips">
-                {roleSuggestions.slice(0, 3).map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="composer-chip"
-                    onClick={() => void sendMessage(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            ) : null}
           </form>
         </div>
 

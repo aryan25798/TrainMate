@@ -35,10 +35,10 @@
 
   /* Shell Dimensions */
   --touch-min: 44px;
-  --sidebar-expanded: 256px;
-  --sidebar-collapsed: 68px;
-  --context-panel-width: 312px;
-  --header-height: 56px;
+  --sidebar-expanded: 224px;
+  --sidebar-collapsed: 60px;
+  --context-panel-width: 248px;
+  --header-height: 48px;
 }
 
 @media (prefers-reduced-motion: reduce) {

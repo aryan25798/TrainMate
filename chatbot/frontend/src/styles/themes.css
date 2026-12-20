@@ -25,10 +25,10 @@
   --glass-blur: blur(32px) saturate(160%);
   --glass-blur-sm: blur(20px) saturate(145%);
 
-  --ambient-teal: rgba(16, 185, 129, 0.24);
-  --ambient-cyan: rgba(212, 175, 115, 0.14);
-  --ambient-deep: rgba(16, 122, 92, 0.18);
-  --ambient-center: rgba(16, 185, 129, 0.12);
+  --ambient-teal: rgba(16, 185, 129, 0.11);
+  --ambient-cyan: rgba(148, 163, 184, 0.06);
+  --ambient-deep: rgba(16, 122, 92, 0.09);
+  --ambient-center: rgba(16, 185, 129, 0.05);
 
   --ink-primary: #f4f4f5;
   --ink-secondary: #a1a1aa;
@@ -38,7 +38,7 @@
   --brand: #10b981;
   --brand-hover: #059669;
   --brand-soft: rgba(16, 185, 129, 0.15);
-  --brand-glow: 0 0 20px rgba(16, 185, 129, 0.18);
+  --brand-glow: none;
 
   --status-success-fg: #34d399;
   --status-success-bg: rgba(16, 185, 129, 0.16);
@@ -91,10 +91,10 @@
   --glass-blur: blur(26px) saturate(150%);
   --glass-blur-sm: blur(16px) saturate(135%);
 
-  --ambient-teal: rgba(16, 185, 129, 0.16);
-  --ambient-cyan: rgba(212, 175, 115, 0.14);
-  --ambient-deep: rgba(4, 120, 87, 0.1);
-  --ambient-center: rgba(16, 185, 129, 0.08);
+  --ambient-teal: rgba(16, 185, 129, 0.08);
+  --ambient-cyan: rgba(148, 163, 184, 0.06);
+  --ambient-deep: rgba(4, 120, 87, 0.05);
+  --ambient-center: rgba(16, 185, 129, 0.04);
 
   --ink-primary: #141817;
   --ink-secondary: #4a5250;
