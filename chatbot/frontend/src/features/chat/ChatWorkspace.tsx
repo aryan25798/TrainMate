@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUp, Check, Copy, PanelRight, RotateCcw, Square } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Copy, PanelRight, Plus, RotateCcw, Square } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -13,7 +13,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CohortCard } from '../../components/CohortCard';
 import { CohortResultList } from '../../components/CohortResultList';
 import { ConfirmationCard } from '../../components/ConfirmationCard';
@@ -207,7 +207,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
 export default function ChatWorkspace() {
   const { user } = useAuth();
-  const { online } = useShell();
+  const { online, setMobileHeaderActions } = useShell();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -470,27 +471,43 @@ export default function ChatWorkspace() {
     getItemKey: (index) => messages[index]?.id ?? index,
   });
 
+  useEffect(() => {
+    setMobileHeaderActions(
+      <>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          onClick={() => navigate(`/?new=${Date.now()}`)}
+          aria-label="New Chat"
+        >
+          <Plus size={19} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          onClick={() => setContextOpen(true)}
+          aria-label="Open details panel"
+        >
+          <PanelRight size={18} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </>,
+    );
+    return () => setMobileHeaderActions(null);
+  }, [navigate, setMobileHeaderActions]);
+
   const roleSuggestions = useMemo(() => {
-    if (user?.role === 'ADMIN') {
+    if (user?.role === 'ADMIN' || user?.role === 'COACH') {
       return [
-        'Show active cohorts',
-        'Find available trainers',
-        'Check pending allocations',
-        'View my notifications',
-      ];
-    }
-    if (user?.role === 'COACH') {
-      return [
-        'Show active cohorts',
-        'Find available trainers',
-        'Check pending allocations',
-        'View my notifications',
+        { label: 'Active cohorts', prompt: 'Show active cohorts' },
+        { label: 'Available trainers', prompt: 'Find available trainers' },
+        { label: 'Pending allocations', prompt: 'Check pending allocations' },
+        { label: 'Notifications', prompt: 'View my notifications' },
       ];
     }
     return [
-      'Show my assigned cohorts',
-      'What is my current workload capacity?',
-      'View my notifications',
+      { label: 'My cohorts', prompt: 'Show my assigned cohorts' },
+      { label: 'My capacity', prompt: 'What is my current workload capacity?' },
+      { label: 'Notifications', prompt: 'View my notifications' },
     ];
   }, [user?.role]);
 
@@ -881,19 +898,19 @@ export default function ChatWorkspace() {
               </div>
             ) : null}
 
-            {/* Quiet Empty State (no logo, no hero marketing copy) */}
+            {/* Quiet Empty State (centered, single short heading, concise actions) */}
             {messages.length === 0 && !historyQuery.isLoading ? (
               <section className="chat-empty">
-                <h1 className="chat-empty-heading">Ask about cohorts, trainers, or allocations.</h1>
+                <h1 className="chat-empty-heading">How can I help?</h1>
                 <div className="chat-suggestions">
-                  {roleSuggestions.map((prompt) => (
+                  {roleSuggestions.map((s) => (
                     <button
-                      key={prompt}
+                      key={s.prompt}
                       type="button"
                       className="chat-suggestion-btn"
-                      onClick={() => void sendMessage(prompt)}
+                      onClick={() => void sendMessage(s.prompt)}
                     >
-                      {prompt}
+                      {s.label}
                     </button>
                   ))}
                 </div>

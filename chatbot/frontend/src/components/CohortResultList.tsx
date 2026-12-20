@@ -17,74 +17,79 @@ export function CohortResultList({ cohorts, onInspectAllocation }: CohortResultL
           key={c.cohort_id}
           className="card"
           style={{
+            padding: '10px 12px',
             display: 'flex',
             flexDirection: 'column',
-            gap: 'var(--space-2)',
+            gap: '6px',
           }}
         >
           <div
             style={{
               display: 'flex',
-              alignItems: 'flex-start',
+              alignItems: 'center',
               justifyContent: 'space-between',
               gap: 'var(--space-2)',
               flexWrap: 'wrap',
             }}
           >
-            <div style={{ minWidth: 0 }}>
-              <Link
-                to={`/cohorts/${c.cohort_id}`}
-                className="mono"
-                style={{
-                  fontWeight: 'var(--weight-semibold)',
-                  fontSize: 'var(--text-sm)',
-                  color: 'var(--ink-primary)',
-                }}
-              >
-                {c.cohort_code}
-              </Link>
-              <div
-                className="num"
-                style={{
-                  fontSize: 'var(--text-sm)',
-                  color: 'var(--ink-secondary)',
-                  marginTop: '2px',
-                }}
-              >
-                {c.required_skill} · {c.trainee_count} trainees · {c.start_date} – {c.end_date}
-              </div>
-            </div>
+            <Link
+              to={`/cohorts/${c.cohort_id}`}
+              className="mono"
+              style={{
+                fontWeight: 'var(--weight-semibold)',
+                fontSize: 'var(--text-sm)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              {c.cohort_code}
+            </Link>
             <StatusBadge status={c.status} />
           </div>
 
-          {c.assigned_trainer_name || c.allocation_score != null ? (
-            <div
-              className="num"
-              style={{
-                fontSize: 'var(--text-sm)',
-                color: 'var(--ink-primary)',
-                paddingTop: 'var(--space-2)',
-                borderTop: '1px solid var(--border-subtle)',
-              }}
-            >
-              {c.assigned_trainer_name ?? 'Trainer'}
-              {c.allocation_score != null ? ` · ${Math.round(c.allocation_score)}/100` : ''}
-            </div>
-          ) : null}
+          <div
+            className="num"
+            style={{
+              fontSize: 'var(--text-sm)',
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            {c.required_skill} · {c.trainee_count} trainees · {c.start_date} – {c.end_date}
+          </div>
 
-          <div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 'var(--space-2)',
+              flexWrap: 'wrap',
+              paddingTop: '4px',
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <span
+              className="num"
+              style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-primary)' }}
+            >
+              {c.assigned_trainer_name || c.allocation_score != null
+                ? `${c.assigned_trainer_name ?? 'Trainer'}${
+                    c.allocation_score != null ? ` · ${Math.round(c.allocation_score)}/100` : ''
+                  }`
+                : 'Unassigned'}
+            </span>
             {onInspectAllocation ? (
               <button
                 type="button"
                 className="btn btn-ghost"
                 onClick={onInspectAllocation}
                 style={{
+                  minHeight: '36px',
                   padding: '0 var(--space-2)',
-                  marginLeft: 'calc(var(--space-2) * -1)',
                   color: 'var(--brand)',
+                  fontSize: 'var(--text-sm)',
                 }}
               >
-                Allocation details
+                Details
               </button>
             ) : (
               <Link
@@ -92,7 +97,7 @@ export function CohortResultList({ cohorts, onInspectAllocation }: CohortResultL
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  minHeight: 'var(--touch-min)',
+                  minHeight: '36px',
                   fontSize: 'var(--text-sm)',
                 }}
               >

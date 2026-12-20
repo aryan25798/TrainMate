@@ -42,11 +42,11 @@
   --app-height: 100dvh;
   --vv-offset-top: 0px;
   --touch-min: 44px;
-  --sidebar-expanded: 260px;
-  --sidebar-collapsed: 64px;
-  --context-panel-width: 340px;
-  --header-height: 52px;
-  --chat-max-width: 760px;
+  --sidebar-expanded: 236px;
+  --sidebar-collapsed: 58px;
+  --context-panel-width: 320px;
+  --header-height: 48px;
+  --chat-max-width: 960px;
   --page-max-width: 1200px;
 
   /* Scrollbars */

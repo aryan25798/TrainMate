@@ -53,6 +53,7 @@ export function AppShell({ children }: AppShellProps) {
     return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [mobileHeaderActions, setMobileHeaderActions] = useState<ReactNode | null>(null);
   const [online, setOnline] = useState(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -242,13 +243,20 @@ export function AppShell({ children }: AppShellProps) {
   const isCollapsedDesktop = collapsed && !mobileOpen;
 
   return (
-    <ShellContext.Provider value={{ openMobileSidebar: () => setMobileOpen(true), online }}>
+    <ShellContext.Provider
+      value={{
+        openMobileSidebar: () => setMobileOpen(true),
+        online,
+        mobileHeaderActions,
+        setMobileHeaderActions,
+      }}
+    >
       <div className="app-shell">
         <a href="#main-content" className="skip-link">
           Skip to content
         </a>
 
-        {/* Mobile Top Bar (<640px only) — single logo location on phone */}
+        {/* Mobile Top Bar (<640px only) — unified single header on phone */}
         <header className="mobile-topbar">
           <div className="mobile-topbar-left">
             <button
@@ -266,20 +274,29 @@ export function AppShell({ children }: AppShellProps) {
             >
               <TrainMateLogo size={22} />
             </Link>
+            <span
+              className="chat-status-dot"
+              aria-hidden="true"
+              style={{ background: online ? 'var(--brand)' : 'var(--status-warning-fg)' }}
+              title={online ? 'Online' : 'Offline'}
+            />
           </div>
           <div className="mobile-topbar-right">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              onClick={toggleTheme}
-              aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-            >
-              {theme === 'light' ? (
-                <Moon size={18} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Sun size={18} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
+            {mobileHeaderActions}
+            {location.pathname !== '/' ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={toggleTheme}
+                aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+              >
+                {theme === 'light' ? (
+                  <Moon size={18} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Sun size={18} strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
           </div>
         </header>
 
@@ -435,7 +452,7 @@ export function AppShell({ children }: AppShellProps) {
               >
                 Recent Chats
               </div>
-              {threads.length > 0 || threadSearch.trim().length > 0 ? (
+              {threads.length >= 5 || threadSearch.trim().length > 0 ? (
                 <div style={{ position: 'relative', marginBottom: 'var(--space-2)' }}>
                   <Search
                     size={13}
@@ -665,16 +682,36 @@ export function AppShell({ children }: AppShellProps) {
               </button>
 
               {!isCollapsedDesktop ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ width: '44px', padding: 0, flexShrink: 0 }}
-                  onClick={() => void logout()}
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut size={16} strokeWidth={1.75} />
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', flexShrink: 0 }}>
+                  {mobileOpen ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ width: '44px', padding: 0 }}
+                      onClick={toggleTheme}
+                      title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
+                      aria-label={
+                        theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'
+                      }
+                    >
+                      {theme === 'light' ? (
+                        <Moon size={16} strokeWidth={1.75} aria-hidden="true" />
+                      ) : (
+                        <Sun size={16} strokeWidth={1.75} aria-hidden="true" />
+                      )}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ width: '44px', padding: 0, flexShrink: 0 }}
+                    onClick={() => void logout()}
+                    title="Sign out"
+                    aria-label="Sign out"
+                  >
+                    <LogOut size={16} strokeWidth={1.75} />
+                  </button>
+                </div>
               ) : null}
             </div>
 
