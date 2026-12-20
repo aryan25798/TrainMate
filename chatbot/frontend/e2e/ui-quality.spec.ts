@@ -132,7 +132,7 @@ async function signIn(page: Page) {
   await page.getByLabel('Email or Login ID').fill('admin01@cognizant.com');
   await page.getByLabel('Password', { exact: true }).fill('admin123');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'How can I help?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Ask about cohorts, trainers, or allocations.' })).toBeVisible();
 }
 
 test('Static style audit: zero backdrop-filter, gradients, or glass tokens in src', () => {
@@ -304,9 +304,7 @@ test('Mobile keyboard simulation keeps header, composer, and last message visibl
 
     const kb = await page.evaluate(() => {
       const ta = document.querySelector('#chat-input');
-      const header = Array.from(document.querySelectorAll('.mobile-topbar, .chat-panel-header')).find(
-        (el) => el.getBoundingClientRect().height > 0,
-      );
+      const header = document.querySelector('.chat-panel-header');
       const rows = document.querySelectorAll('[data-testid="chat-message-row"]');
       const last = rows[rows.length - 1];
       return {

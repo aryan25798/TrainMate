@@ -15,7 +15,7 @@ function formatRemaining(expiresAtIso: string): { label: string; expired: boolea
   }
   const mins = Math.floor(diffMs / 60000);
   const secs = Math.floor((diffMs % 60000) / 1000);
-  return { label: `${mins}m ${String(secs).padStart(2, '0')}s`, expired: false };
+  return { label: `${mins}m ${String(secs).padStart(2, '0')}s remaining`, expired: false };
 }
 
 export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
@@ -50,7 +50,6 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
       className="card"
       aria-label={`Confirmation required: ${hitl.action_name}`}
       style={{
-        padding: '12px 14px',
         borderLeft: `3px solid ${
           hitl.destructive ? 'var(--status-danger-border)' : 'var(--brand)'
         }`,
@@ -159,8 +158,8 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
           marginBottom: 'var(--space-3)',
         }}
       >
-        <span className="mono">{hitl.target_ids.join(', ')}</span>
-        {hitl.status === 'PENDING' ? <span className="num">· {remaining.label}</span> : null}
+        <span className="mono">Targets: {hitl.target_ids.join(', ')}</span>
+        {hitl.status === 'PENDING' ? <span className="num">{remaining.label}</span> : null}
       </div>
 
       {error ? (
