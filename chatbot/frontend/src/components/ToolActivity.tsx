@@ -1,29 +1,29 @@
-import { CheckCircle2, ChevronDown, Loader2, XCircle } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { ToolEvent } from '../lib/types';
 
 const TOOL_LABELS: Record<string, string> = {
-  search_cohorts: 'Searching cohorts',
-  get_cohort: 'Fetching cohort details',
-  create_cohort: 'Creating cohort and running allocation',
-  update_cohort: 'Updating cohort',
-  change_cohort_status: 'Updating cohort status',
-  delete_cohort: 'Preparing cohort deletion',
-  run_allocation: 'Evaluating allocation',
-  explain_allocation: 'Calculating 100-point score breakdown',
-  reallocate_cohort: 'Reallocating trainer',
-  override_trainer: 'Preparing trainer override',
-  search_trainers: 'Searching trainers',
-  get_trainer_capacity: 'Checking trainer workload capacity',
-  check_trainer_eligibility: 'Checking trainer eligibility',
-  set_trainer_availability: 'Preparing availability update',
-  list_unprocessed_emails: 'Checking unprocessed Admin emails',
-  check_duplicate_cohort: 'Checking duplicate cohorts',
-  send_simulated_email: 'Sending Admin email',
-  get_unread_count: 'Checking unread notifications',
-  list_notifications: 'Retrieving notifications',
-  mark_notifications_read: 'Marking notifications read',
-  get_dashboard_summary: 'Fetching operational summary',
-  get_allocation_summary: 'Fetching allocation summary',
+  search_cohorts: 'Search cohorts',
+  get_cohort: 'Cohort details',
+  create_cohort: 'Create cohort',
+  update_cohort: 'Update cohort',
+  change_cohort_status: 'Change cohort status',
+  delete_cohort: 'Delete cohort',
+  run_allocation: 'Run allocation',
+  explain_allocation: 'Score breakdown',
+  reallocate_cohort: 'Reallocate cohort',
+  override_trainer: 'Override trainer',
+  search_trainers: 'Search trainers',
+  get_trainer_capacity: 'Trainer capacity',
+  check_trainer_eligibility: 'Trainer eligibility',
+  set_trainer_availability: 'Trainer availability',
+  list_unprocessed_emails: 'Unprocessed emails',
+  check_duplicate_cohort: 'Duplicate check',
+  send_simulated_email: 'Send email',
+  get_unread_count: 'Unread count',
+  list_notifications: 'List notifications',
+  mark_notifications_read: 'Mark read',
+  get_dashboard_summary: 'Summary',
+  get_allocation_summary: 'Allocation summary',
 };
 
 export function ToolActivity({ events }: { events: ToolEvent[] }) {
@@ -34,8 +34,7 @@ export function ToolActivity({ events }: { events: ToolEvent[] }) {
   return (
     <details
       style={{
-        marginBottom: 'var(--space-2)',
-        fontSize: 'var(--text-xs)',
+        fontSize: 'var(--text-sm)',
         color: 'var(--ink-secondary)',
       }}
     >
@@ -44,28 +43,30 @@ export function ToolActivity({ events }: { events: ToolEvent[] }) {
           cursor: 'pointer',
           display: 'inline-flex',
           alignItems: 'center',
-          gap: '6px',
-          fontWeight: 500,
+          gap: 'var(--space-1)',
+          minHeight: 'var(--touch-min)',
           userSelect: 'none',
+          color: 'var(--ink-muted)',
         }}
       >
-        <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+        <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" />
         <span>
           {hasRunning
-            ? 'Running operations...'
+            ? 'Running...'
             : `Completed ${events.length} operation${events.length > 1 ? 's' : ''}`}
         </span>
       </summary>
       <ul
         style={{
-          margin: '6px 0 0',
-          padding: '6px 10px',
+          margin: 'var(--space-1) 0 0',
+          padding: 'var(--space-2) var(--space-3)',
           listStyle: 'none',
           background: 'var(--bg-subtle)',
-          borderRadius: 'var(--radius-md)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: 'var(--radius-sm)',
           display: 'flex',
           flexDirection: 'column',
-          gap: '4px',
+          gap: 'var(--space-1)',
         }}
       >
         {events.map((ev, i) => {
@@ -75,31 +76,20 @@ export function ToolActivity({ events }: { events: ToolEvent[] }) {
           return (
             <li
               key={`${ev.tool}-${i}`}
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+              style={{
+                display: 'flex',
+                alignItems: 'baseline',
+                gap: 'var(--space-2)',
+                flexWrap: 'wrap',
+              }}
             >
-              {isRunning ? (
-                <Loader2 size={13} strokeWidth={1.75} aria-hidden="true" />
-              ) : isErr ? (
-                <XCircle
-                  size={13}
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--status-danger-fg)' }}
-                  aria-hidden="true"
-                />
-              ) : (
-                <CheckCircle2
-                  size={13}
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--status-success-fg)' }}
-                  aria-hidden="true"
-                />
-              )}
               <span>{isRunning ? `${label}...` : label}</span>
-              {ev.summary ? (
-                <span style={{ color: 'var(--ink-muted)' }}>· {ev.summary}</span>
-              ) : null}
+              {ev.summary ? <span style={{ color: 'var(--ink-muted)' }}>{ev.summary}</span> : null}
               {ev.error && !ev.summary ? (
-                <span style={{ color: 'var(--status-danger-fg)' }}>· {ev.error}</span>
+                <span style={{ color: 'var(--status-danger-fg)' }}>{ev.error}</span>
+              ) : null}
+              {isErr && !ev.error && !ev.summary ? (
+                <span style={{ color: 'var(--status-danger-fg)' }}>Failed</span>
               ) : null}
             </li>
           );

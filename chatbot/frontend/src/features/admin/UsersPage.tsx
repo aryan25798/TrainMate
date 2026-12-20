@@ -131,10 +131,7 @@ export default function UsersPage() {
         }}
       >
         <div>
-          <h1 style={{ margin: '0 0 4px', fontSize: 'var(--text-xl)' }}>Users</h1>
-          <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-            Manage TrainMate accounts, roles, and password resets
-          </p>
+          <h1 style={{ margin: 0, fontSize: 'var(--text-xl)' }}>Users</h1>
         </div>
 
         <div
@@ -331,22 +328,7 @@ export default function UsersPage() {
       ) : null}
 
       {createOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Create user"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 75,
-            background: 'rgba(4, 9, 17, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 'var(--space-4)',
-          }}
-        >
+        <div className="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Create user">
           <form
             className="card"
             style={{
@@ -422,22 +404,7 @@ export default function UsersPage() {
       ) : null}
 
       {editUser ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit user"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 75,
-            background: 'rgba(4, 9, 17, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 'var(--space-4)',
-          }}
-        >
+        <div className="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Edit user">
           <form
             className="card"
             style={{
@@ -495,20 +462,10 @@ export default function UsersPage() {
 
       {resetUser ? (
         <div
+          className="dialog-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Reset password"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 75,
-            background: 'rgba(4, 9, 17, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 'var(--space-4)',
-          }}
         >
           <form
             className="card"

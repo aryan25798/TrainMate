@@ -402,22 +402,7 @@ export default function CohortDetailPage() {
       </div>
 
       {editOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit cohort"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 75,
-            background: 'rgba(4, 9, 17, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 'var(--space-4)',
-          }}
-        >
+        <div className="dialog-backdrop" role="dialog" aria-modal="true" aria-label="Edit cohort">
           <form
             className="card"
             style={{
@@ -518,20 +503,10 @@ export default function CohortDetailPage() {
 
       {overrideOpen ? (
         <div
+          className="dialog-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Assign trainer override"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 75,
-            background: 'rgba(4, 9, 17, 0.65)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 'var(--space-4)',
-          }}
         >
           <form
             className="card"
@@ -573,8 +548,8 @@ export default function CohortDetailPage() {
                   fontSize: 'var(--text-xs)',
                   padding: 'var(--space-2)',
                   borderRadius: 'var(--radius-md)',
-                  background: 'var(--glass-secondary)',
-                  border: '1px solid var(--glass-border)',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-subtle)',
                 }}
               >
                 <div>

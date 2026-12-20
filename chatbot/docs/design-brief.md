@@ -2,67 +2,91 @@
 
 ## 1. Audience & Primary Tasks
 
-TrainMate Operations Chatbot is a daily-use internal operations console for Cognizant Academy staff. It shares the live TrainMate database and complements the Angular dashboard with a fast, auditable conversational workflow.
+TrainMate Operations Chatbot is an internal daily-use operations tool for Cognizant Learning Academy staff. It shares the live TrainMate database and provides a fast, auditable conversational workspace alongside focused operational views.
 
 ### Coaches (`COACH`)
-1. **Create & allocate cohorts quickly**: specify cohort metadata or import from Admin intake emails and verify the assigned trainer and 100-point score.
-2. **Sync Admin intake emails**: review Admin cohort requests in the Coach inbox, run deterministic intake sync, and inspect per-email outcomes (`CREATED`, `SKIPPED_DUPLICATE`, `REJECTED_INCOMPLETE`, `REJECTED_SENDER`).
-3. **Update or cancel own cohorts**: modify skills, dates, or status (`ACTIVE`, `COMPLETED`, `CANCELLED` with confirmation), and reallocate trainers when schedules change.
+1. **Create and allocate cohorts:** review incoming cohort requests, assign eligible trainers, and inspect the 100-point score breakdown.
+2. **Sync Admin intake emails:** open the Coach inbox, run deterministic email sync, and verify per-email outcomes (`CREATED`, `SKIPPED_DUPLICATE`, `REJECTED_INCOMPLETE`, `REJECTED_SENDER`).
+3. **Update or cancel own cohorts:** edit dates, skills, or status behind confirmation when schedules change.
 
 ### Admins (`ADMIN`)
-1. **Monitor organization-wide allocation health**: inspect unassigned cohorts, trainer capacity utilization, and live workload distribution.
-2. **Handle exceptions safely**: override trainer assignments with an explicit audit reason, toggle trainer availability windows, or delete obsolete cohorts behind Human-in-the-Loop confirmation.
-3. **Dispatch Admin intake requests**: send structured cohort requests to Coaches via the simulated Admin mailbox.
+1. **Monitor allocation health:** locate unassigned cohorts and trainers near capacity.
+2. **Handle exceptions safely:** override trainer assignments with an audit reason, manage user accounts, or cancel/delete cohorts behind Human-in-the-Loop confirmation.
+3. **Send intake requests:** dispatch structured cohort requests to Coaches.
 
 ### Trainers (`TRAINER`)
-1. **Review assigned schedule**: inspect cohorts assigned to them, dates, locations, and trainee counts (strictly read-only).
-2. **Track capacity & availability**: view current vs. maximum workload ratio and active availability dates.
-3. **Triage mailbox notifications**: review assignment and reassignment alerts and mark notifications read.
+1. **Check assigned cohorts:** review dates, locations, and trainee counts (read-only).
+2. **Track workload capacity:** inspect current vs. maximum workload and availability window.
+3. **Read notifications:** triage assignment and reassignment alerts.
 
 ---
 
 ## 2. Tone & Copy Principles
 
-- **Practical, quiet, trustworthy**: concise operational phrasing; never playful, promotional, or anthropomorphized.
-- **Plain labels**: "Sync Admin emails", "Reassign trainer", "3 unassigned cohorts", "Confirm cancellation". Never "AI-powered", "Magic", or "Smart assistant".
-- **Actionable states**: empty, loading, rate-limited, offline, and error states state exactly what happened and the next concrete action (for example, "No unprocessed emails in inbox. Ask an Admin to send a cohort request or check back later.").
+- **Calm, practical, trustworthy.** The interface is a work tool used by staff all day, not a product showcase.
+- **Short sentence-case labels:** `Sync Admin emails`, `Reassign trainer`, `3 unassigned cohorts`, `Sign in`. Never marketing slogans, taglines, or words such as `AI-powered`, `copilot`, `smart`, or `magic`.
+- **Data over prose:** display codes, counts, dates, names, and statuses directly without sentences restating them.
+- **One primary action per view.** Secondary controls are quieter (`btn-ghost` or bordered neutral).
+- **Actionable empty and error states:** state what is missing or what failed, give one next action, and include `requestId` in small text on errors.
 
 ---
 
-## 3. Visual System & Design Tokens
+## 3. Repetition Budget
 
-### Color Palette
-- **Restrained Brand Accent**:
-  - Light theme: Deep Slate Blue `#1E3A5F` (hover `#162B47`, subtle tint `#EEF3F8`)
-  - Dark theme: Steel Slate Blue `#6EA1E5` (hover `#89B4EE`, subtle tint `#1A283A`)
-- **Neutrals**:
-  - Light surfaces: `#F8FAFC` app canvas, `#FFFFFF` elevated card/panel, `#F1F5F9` subtle surface, `#E2E8F0` borders, `#0F172A` primary ink, `#475569` secondary ink (all >= 4.5:1 AA contrast).
-  - Dark surfaces: `#0B111A` app canvas, `#121A26` elevated card/panel, `#192333` subtle surface, `#263449` borders, `#F1F5F9` primary ink, `#94A3B8` secondary ink.
-- **Semantic Status Colors (always paired with text label + Lucide icon, never color alone)**:
-  - Success / Assigned / Available: `#15803D` (light) / `#4ADE80` (dark)
-  - Warning / Pending / At Capacity: `#B45309` (light) / `#FBBF24` (dark)
-  - Danger / Cancelled / Destructive / Rejected: `#B91C1C` (light) / `#F87171` (dark)
-  - Info / Processing: `#1D4ED8` (light) / `#60A5FA` (dark)
+Enforced automatically by `e2e/ui-quality.spec.ts`:
+
+| Element | Allowed | Not allowed |
+| --- | --- | --- |
+| Logo / product name | Once per screen (in sidebar on `>=640px`, top bar on `<640px`, or once on Sign in) and favicon | Inside message bubbles, cards, empty states, dialogs, footers, or duplicated in mobile drawer |
+| Assistant name / avatar | Omitted per message; distinguished by alignment and plain-text treatment | Name, avatar, or badge above every message |
+| Timestamps | Day separator (`Today`, `Yesterday`, or date); exact time on hover/focus (`title`) | Time under every message |
+| Message actions | Small icon-only copy button with `aria-label`, hover/focus on pointer, reachable on touch | Repeated `"Copy"` text button per message |
+| Helper text | Only to prevent mistakes (formats, limits, consequences) | Subtitles restating headings or descriptions under every field |
+| Headings | One per section | Headings restating nav labels or taglines |
+| Status badges | Only where row values differ | Same role/status badge repeated on every card |
+| Any phrase > 3 words | At most twice per screen outside data rows | Repeated disclaimers or helper sentences |
+
+---
+
+## 4. Visual System & Design Rationale
+
+### Color Palette (single tokens file: `src/styles/tokens.css`)
+- **Neutral scale:** warm off-white canvas (`#F7F7F5`) and crisp white surfaces (`#FFFFFF`) in light mode; muted charcoal (`#111214`) and elevated slate (`#181A1D`) in dark mode. Warm neutrals reduce glare during long operations shifts better than stark `#000`/`#FFF` or blue-tinted darks.
+- **Single accent color:** Forest Teal (`#0F6E56` light / `#34B892` dark). High contrast (`>= 4.5:1` with white/dark ink), calm, and distinct from generic purple/blue AI templates.
+- **Semantic status colors (always paired with text or icon):**
+  - Success: `#146C43` (light) / `#4ADE80` (dark)
+  - Warning: `#9A5B04` (light) / `#FBBF24` (dark)
+  - Danger: `#B42318` (light) / `#F87171` (dark)
+  - Info: `#1D4ED8` (light) / `#60A5FA` (dark)
+- **Zero decorative effects:** no gradients on surfaces or text, no glows, no `backdrop-filter` glass panels, no colored shadows, no emoji, no sparkle/robot/brain imagery.
 
 ### Typography
-- **Primary UI Sans**: `'IBM Plex Sans', system-ui, -apple-system, sans-serif` (`font-display: swap`)
-- **Monospace (cohort codes, timestamps, IDs)**: `'JetBrains Mono', ui-monospace, monospace`
-- **Type Scale**: `12px`, `14px`, `16px`, `20px`, `24px`, `32px` (with fluid `clamp()` on headings)
-- **Tabular Numerals**: `font-variant-numeric: tabular-nums` enforced on all scores, workloads, counts, and timers.
-- **Line Length**: message prose capped at `68ch` for comfortable scanning.
+- **Typeface:** `IBM Plex Sans` (`400` regular, `600` semibold) chosen for crisp tabular numerals, high x-height, and readability in dense tables and multi-turn conversations. Monospace (`JetBrains Mono`, `400`) used strictly for cohort codes, IDs, and technical metadata.
+- **Scale (px):** `12` (badges/metadata only), `14` (dense UI/table rows), `16` (body, messages, and phone inputs to stop iOS zoom), `20` (section titles), `28` (page titles).
+- **Two weights only:** `400` and `600`.
+- **Tabular numerals:** `font-variant-numeric: tabular-nums` on all scores, workloads, counts, and dates.
+- **Measure:** conversation text capped at `70ch`.
 
-### Iconography & Motion
-- **Icon Set**: `lucide-react` at a uniform `1.75px` stroke weight (`size={18}` default).
-- **Motion**: crisp `150ms–200ms cubic-bezier(0.2, 0, 0, 1)` transitions; disabled entirely under `@media (prefers-reduced-motion: reduce)`.
+### Shape, Depth & Motion
+- **Two corner radii:** `--radius-sm: 6px` (buttons, inputs, badges, messages) and `--radius-md: 10px` (dialogs, bordered cards, tables).
+- **Depth via borders and spacing:** `1px solid var(--border-subtle)` and surface stepping instead of drop shadows.
+- **Density:** `4px` / `8px` spacing rhythm; compact table rows; generous whitespace around messages.
+- **Icons:** `lucide-react`, single `1.75` stroke width, used only for navigation, actions, and status.
+- **Motion:** `120ms`–`160ms` functional transitions; disabled under `prefers-reduced-motion: reduce`. No looping decorative animations.
 
 ---
 
-## 4. Layout & Responsiveness (320px to 1920px+)
+## 5. Responsive Layout Architecture
 
-- **App Shell**:
-  - `>= 1024px`: fixed 232px left navigation rail (workspace links, active role badge, conditional role switcher, unread notification badge, theme toggle, sign out) + flexible main column + optional 360px context side drawer for cohort details, 100-point breakdowns, or pending HITL confirmations.
-  - `< 1024px`: compact top header + full-width main workspace + persistent bottom navigation bar (`>= 44x44px` touch targets); context drawer becomes a full-screen accessible modal sheet.
-- **Mobile-First Composer**: uses `100dvh` and `env(safe-area-inset-bottom)` so the message composer remains pinned above virtual keyboards.
-- **Tables & Cards**: tables switch cleanly to stacked cards or sticky-first-column horizontal scroll regions below `640px`. Long cohort codes and emails truncate with native `title` tooltips and `overflow-wrap: anywhere` where expanded.
-- **Explicit Anti-Cliché Rules**:
-  - No purple-to-blue gradients, glowing orbs, sparkle icons, glassmorphism blurs, mascot avatars, decorative emoji, or marketing hero copy.
+Mobile-first CSS Grid/Flex using `--app-height` (synced to `window.visualViewport`) with `100dvh` fallback so the header, scrollable conversation, and message box adapt cleanly to iOS Safari and Android Chrome on-screen keyboards.
+
+| Tier | Width | Navigation & History | Chat | Context Panel | Tables |
+| --- | --- | --- | --- | --- | --- |
+| **Phone** | `< 640px` | Compact top bar (`<=52px`) + menu drawer (no duplicate logo) | Single full-width column, in-flow composer at bottom | Full-height sheet (`--app-height`) | Stacked cards with 2–3 key fields |
+| **Tablet** | `640–1023px` | Collapsible rail (`64px` / `256px`) | Centered column up to `720px` | Slide-over panel from right | Key columns only |
+| **Desktop** | `1024–1439px` | Fixed `260px` sidebar (collapsible to `64px`) | Centered column up to `760px` | Docked panel when opened | Full sticky-header table |
+| **Wide** | `>= 1440px` | Same `260px` sidebar | Same `760px` column cap | Docked panel, wider | Full table capped at `1200px` |
+
+- **Touch targets:** minimum `44×44px` with `>= 8px` gap on touch screens.
+- **Viewport meta:** `width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content`.
+- **Safe areas:** `env(safe-area-inset-top)` on header, `env(safe-area-inset-bottom)` on composer and sheet footers.

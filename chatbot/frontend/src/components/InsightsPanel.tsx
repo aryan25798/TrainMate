@@ -1,15 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  Activity,
-  ArrowRight,
-  Bell,
-  Clock,
-  Inbox,
-  Layers,
-  PanelRightClose,
-  Users,
-  X,
-} from 'lucide-react';
+import { PanelRightClose, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { fetchInsightsSummary, fetchNotifications } from '../lib/api';
 import { useAuth } from '../lib/authContext';
@@ -50,14 +40,14 @@ export function InsightsPanel({
   const summaryQuery = useQuery({
     queryKey: ['insights-summary', user?.user_id, user?.role],
     queryFn: ({ signal }) => fetchInsightsSummary(signal),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && (!collapsed || sheetOpen),
     staleTime: 30_000,
   });
 
   const notificationsQuery = useQuery({
     queryKey: ['insights-notifications', user?.user_id, user?.role],
     queryFn: ({ signal }) => fetchNotifications(false, { limit: 4, signal }),
-    enabled: Boolean(user),
+    enabled: Boolean(user) && (!collapsed || sheetOpen),
     staleTime: 30_000,
   });
 
@@ -71,7 +61,7 @@ export function InsightsPanel({
   const ownTrainer = summary?.trainer_profile ?? null;
 
   const recentNotifications = (notificationsQuery.data?.notifications ?? []).slice(0, 4);
-  const cohortsTitle = isAdmin ? 'Total Cohorts' : isCoach ? 'My Cohorts' : 'Assigned Cohorts';
+  const cohortsTitle = isAdmin ? 'Cohorts' : isCoach ? 'My cohorts' : 'Assigned cohorts';
 
   return (
     <>
@@ -81,7 +71,7 @@ export function InsightsPanel({
 
       <aside
         className={`context-panel ${collapsed ? 'collapsed' : ''} ${sheetOpen ? 'sheet-open' : ''}`}
-        aria-label="Quick insights and operations context"
+        aria-label="Operations context"
       >
         <div
           style={{
@@ -89,453 +79,112 @@ export function InsightsPanel({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 'var(--space-2)',
+            paddingBottom: 'var(--space-2)',
+            borderBottom: '1px solid var(--border-subtle)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-            <Activity
-              size={16}
-              strokeWidth={1.75}
-              style={{ color: 'var(--brand)' }}
-              aria-hidden="true"
-            />
-            <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700 }}>Quick Insights</span>
-          </div>
+          <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}>
+            Details
+          </span>
 
           <button
             type="button"
-            className="btn btn-ghost context-close-btn"
-            style={{ width: '40px', minHeight: '40px', padding: 0 }}
-            onClick={onCloseSheet}
-            aria-label="Close insights panel"
+            className="btn btn-ghost btn-icon"
+            onClick={() => {
+              if (sheetOpen) onCloseSheet();
+              else onToggleCollapse();
+            }}
+            aria-label={sheetOpen ? 'Close details panel' : 'Collapse details panel'}
           >
-            <X size={17} strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ width: '36px', minHeight: '36px', padding: 0 }}
-            onClick={onToggleCollapse}
-            title="Collapse insights panel"
-            aria-label="Collapse insights panel"
-          >
-            <PanelRightClose size={16} strokeWidth={1.75} />
+            {sheetOpen ? (
+              <X size={18} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <PanelRightClose size={18} strokeWidth={1.75} aria-hidden="true" />
+            )}
           </button>
         </div>
 
-        {/* Role-Relevant Aggregated Live Metrics */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-          <Link
-            to="/cohorts"
-            className="liquid-glass-subtle"
-            style={{
-              padding: '12px 14px',
-              borderRadius: 'var(--radius-lg)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 'var(--space-2)',
-              textDecoration: 'none',
-            }}
-          >
-            <div>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: 'var(--text-xs)',
-                  color: 'var(--ink-secondary)',
-                }}
-              >
-                <Layers
-                  size={14}
-                  strokeWidth={1.75}
-                  style={{ color: 'var(--brand)' }}
-                  aria-hidden="true"
-                />
-                <span>{cohortsTitle}</span>
-              </div>
-              {summaryQuery.isLoading ? (
-                <div
-                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                >
-                  Loading...
-                </div>
-              ) : summaryQuery.isError ? (
-                <div
-                  style={{
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--status-danger-fg)',
-                    marginTop: 4,
-                  }}
-                >
-                  Unable to load cohorts
-                </div>
-              ) : totalCohorts === 0 ? (
-                <div
-                  style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                >
-                  No cohort data available
-                </div>
-              ) : (
-                <div
-                  className="num"
-                  style={{
-                    fontSize: 'var(--text-lg)',
-                    fontWeight: 700,
-                    color: 'var(--ink-primary)',
-                    marginTop: '2px',
-                  }}
-                >
-                  {totalCohorts}
-                </div>
-              )}
-            </div>
-            <ArrowRight
-              size={14}
-              strokeWidth={1.75}
-              style={{ color: 'var(--ink-muted)' }}
-              aria-hidden="true"
-            />
+          <Link to="/cohorts" className="metric-row">
+            <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+              {cohortsTitle}
+            </span>
+            <span
+              className="num"
+              style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}
+            >
+              {summaryQuery.isLoading ? '—' : summaryQuery.isError ? 'Error' : totalCohorts}
+            </span>
           </Link>
 
           {isAdmin ? (
-            <Link
-              to="/trainers"
-              className="liquid-glass-subtle"
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-lg)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 'var(--space-2)',
-                textDecoration: 'none',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <Users
-                    size={14}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--status-info-fg)' }}
-                    aria-hidden="true"
-                  />
-                  <span>Active Trainers</span>
-                </div>
-                {summaryQuery.isLoading ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    Loading...
-                  </div>
-                ) : summaryQuery.isError ? (
-                  <div
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--status-danger-fg)',
-                      marginTop: 4,
-                    }}
-                  >
-                    Unable to load trainers
-                  </div>
-                ) : totalTrainers === 0 ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    No trainer data available
-                  </div>
-                ) : (
-                  <div
-                    className="num"
-                    style={{
-                      fontSize: 'var(--text-lg)',
-                      fontWeight: 700,
-                      color: 'var(--ink-primary)',
-                      marginTop: '2px',
-                    }}
-                  >
-                    {availableTrainers}
-                    <span
-                      style={{
-                        fontSize: 'var(--text-xs)',
-                        fontWeight: 500,
-                        color: 'var(--ink-muted)',
-                        marginLeft: '6px',
-                      }}
-                    >
-                      / {totalTrainers}
-                    </span>
-                  </div>
-                )}
-              </div>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.75}
-                style={{ color: 'var(--ink-muted)' }}
-                aria-hidden="true"
-              />
+            <Link to="/trainers" className="metric-row">
+              <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                Available trainers
+              </span>
+              <span
+                className="num"
+                style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}
+              >
+                {summaryQuery.isLoading
+                  ? '—'
+                  : summaryQuery.isError
+                    ? 'Error'
+                    : `${availableTrainers}/${totalTrainers}`}
+              </span>
             </Link>
           ) : null}
 
           {isAdmin || isCoach ? (
             <button
               type="button"
-              className="liquid-glass-subtle"
+              className="metric-row"
               onClick={() => {
                 onCloseSheet();
                 onQuickPrompt('Show unassigned cohorts');
               }}
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-lg)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 'var(--space-2)',
-                width: '100%',
-                textAlign: 'left',
-                cursor: 'pointer',
-              }}
             >
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <Clock
-                    size={14}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--status-warning-fg)' }}
-                    aria-hidden="true"
-                  />
-                  <span>Pending Allocations</span>
-                </div>
-                {summaryQuery.isLoading ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    Loading...
-                  </div>
-                ) : summaryQuery.isError ? (
-                  <div
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--status-danger-fg)',
-                      marginTop: 4,
-                    }}
-                  >
-                    Unable to load allocations
-                  </div>
-                ) : totalCohorts === 0 ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    No pending allocations
-                  </div>
-                ) : (
-                  <div
-                    className="num"
-                    style={{
-                      fontSize: 'var(--text-lg)',
-                      fontWeight: 700,
-                      color: 'var(--ink-primary)',
-                      marginTop: '2px',
-                    }}
-                  >
-                    {pendingAllocations}
-                  </div>
-                )}
-              </div>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.75}
-                style={{ color: 'var(--ink-muted)' }}
-                aria-hidden="true"
-              />
+              <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                Unassigned cohorts
+              </span>
+              <span
+                className="num"
+                style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}
+              >
+                {summaryQuery.isLoading ? '—' : summaryQuery.isError ? 'Error' : pendingAllocations}
+              </span>
             </button>
           ) : null}
 
           {isCoach ? (
-            <Link
-              to="/inbox"
-              className="liquid-glass-subtle"
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-lg)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 'var(--space-2)',
-                textDecoration: 'none',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <Inbox
-                    size={14}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--status-info-fg)' }}
-                    aria-hidden="true"
-                  />
-                  <span>Coach Inbox</span>
-                </div>
-                {summaryQuery.isLoading ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    Loading...
-                  </div>
-                ) : summaryQuery.isError ? (
-                  <div
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--status-danger-fg)',
-                      marginTop: 4,
-                    }}
-                  >
-                    Unable to load inbox
-                  </div>
-                ) : totalEmails === 0 ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    No intake emails
-                  </div>
-                ) : (
-                  <div
-                    className="num"
-                    style={{
-                      fontSize: 'var(--text-lg)',
-                      fontWeight: 700,
-                      color: 'var(--ink-primary)',
-                      marginTop: '2px',
-                    }}
-                  >
-                    {pendingEmails}
-                    <span
-                      style={{
-                        fontSize: 'var(--text-xs)',
-                        fontWeight: 500,
-                        color: 'var(--ink-muted)',
-                        marginLeft: '6px',
-                      }}
-                    >
-                      pending · {totalEmails} total
-                    </span>
-                  </div>
-                )}
-              </div>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.75}
-                style={{ color: 'var(--ink-muted)' }}
-                aria-hidden="true"
-              />
+            <Link to="/inbox" className="metric-row">
+              <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                Pending emails
+              </span>
+              <span
+                className="num"
+                style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}
+              >
+                {summaryQuery.isLoading
+                  ? '—'
+                  : summaryQuery.isError
+                    ? 'Error'
+                    : `${pendingEmails}/${totalEmails}`}
+              </span>
             </Link>
           ) : null}
 
-          {isTrainer ? (
-            <Link
-              to="/trainers"
-              className="liquid-glass-subtle"
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--radius-lg)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 'var(--space-2)',
-                textDecoration: 'none',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  <Users
-                    size={14}
-                    strokeWidth={1.75}
-                    style={{ color: 'var(--status-info-fg)' }}
-                    aria-hidden="true"
-                  />
-                  <span>My Workload</span>
-                </div>
-                {summaryQuery.isLoading ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    Loading...
-                  </div>
-                ) : summaryQuery.isError ? (
-                  <div
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--status-danger-fg)',
-                      marginTop: 4,
-                    }}
-                  >
-                    Unable to load workload
-                  </div>
-                ) : !ownTrainer ? (
-                  <div
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)', marginTop: 4 }}
-                  >
-                    No trainer profile available
-                  </div>
-                ) : (
-                  <>
-                    <div
-                      className="num"
-                      style={{
-                        fontSize: 'var(--text-lg)',
-                        fontWeight: 700,
-                        color: 'var(--ink-primary)',
-                        marginTop: '2px',
-                      }}
-                    >
-                      {ownTrainer.current_workload} / {ownTrainer.max_workload}
-                    </div>
-                    <div className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
-                      {ownTrainer.available_from} – {ownTrainer.available_till}
-                    </div>
-                  </>
-                )}
-              </div>
-              <ArrowRight
-                size={14}
-                strokeWidth={1.75}
-                style={{ color: 'var(--ink-muted)' }}
-                aria-hidden="true"
-              />
+          {isTrainer && ownTrainer ? (
+            <Link to="/trainers" className="metric-row">
+              <span style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
+                Workload
+              </span>
+              <span
+                className="num"
+                style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--weight-semibold)' }}
+              >
+                {ownTrainer.current_workload}/{ownTrainer.max_workload}
+              </span>
             </Link>
           ) : null}
         </div>
@@ -551,100 +200,59 @@ export function InsightsPanel({
         {activeHitl ? <ConfirmationCard hitl={activeHitl} onDecide={onConfirmHitl} /> : null}
 
         <section
-          className="card"
-          style={{ padding: 'var(--space-3)' }}
-          aria-label="Recent activity"
+          aria-label="Recent notifications"
+          style={{
+            paddingTop: 'var(--space-3)',
+            borderTop: '1px solid var(--border-subtle)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 'var(--space-2)',
+          }}
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 'var(--space-2)',
-              marginBottom: 'var(--space-2)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Bell
-                size={13}
-                strokeWidth={1.75}
-                style={{ color: 'var(--brand)' }}
-                aria-hidden="true"
-              />
-              <span style={{ fontSize: 'var(--text-xs)', fontWeight: 700 }}>Recent Activity</span>
-            </div>
-            <Link
-              to="/notifications"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                fontSize: '12px',
-                fontWeight: 600,
-              }}
-            >
-              <span>View all</span>
-              <ArrowRight size={12} strokeWidth={2} aria-hidden="true" />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--weight-semibold)' }}>
+              Recent activity
+            </span>
+            <Link to="/notifications" style={{ fontSize: 'var(--text-sm)' }}>
+              View all
             </Link>
           </div>
 
           {notificationsQuery.isLoading ? (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-              Loading activity...
-            </div>
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>Loading...</div>
           ) : notificationsQuery.isError ? (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--status-danger-fg)' }}>
-              Unable to load recent activity.
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--status-danger-fg)' }}>
+              Unable to load activity.
             </div>
           ) : recentNotifications.length === 0 ? (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-              No recent operational activity.
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>
+              No activity.
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <ul
+              style={{
+                margin: 0,
+                padding: 0,
+                listStyle: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 'var(--space-2)',
+              }}
+            >
               {recentNotifications.map((n) => (
-                <div
+                <li
                   key={n.notification_id}
                   style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '8px',
-                    paddingTop: '6px',
-                    borderTop: '1px solid var(--border-subtle)',
+                    fontSize: 'var(--text-sm)',
+                    color: n.is_read ? 'var(--ink-secondary)' : 'var(--ink-primary)',
+                    paddingBottom: 'var(--space-2)',
+                    borderBottom: '1px solid var(--border-subtle)',
                   }}
                 >
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      width: '6px',
-                      height: '6px',
-                      borderRadius: '50%',
-                      marginTop: '6px',
-                      flexShrink: 0,
-                      background: n.is_read ? 'var(--ink-muted)' : 'var(--brand)',
-                    }}
-                  />
-                  <div style={{ minWidth: 0, flex: '1 1 auto' }}>
-                    <div
-                      className="truncate"
-                      style={{
-                        fontSize: 'var(--text-xs)',
-                        fontWeight: n.is_read ? 500 : 600,
-                        color: 'var(--ink-primary)',
-                      }}
-                    >
-                      {n.message}
-                    </div>
-                    <div className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
-                      {new Date(n.created_date).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </div>
-                  </div>
-                </div>
+                  {n.message}
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
       </aside>
