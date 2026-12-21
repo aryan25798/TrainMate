@@ -169,10 +169,45 @@ export interface AdminUserItem {
   name: string;
   email: string;
   role: Role;
+  active?: boolean;
+  deleted_at?: string | null;
+  invite_status?: string | null;
+  password_reset_sent_at?: string | null;
+  password_reset_expires_at?: string | null;
   trainer_id?: number | null;
   created_date?: string | null;
   updated_date?: string | null;
   version: number;
+}
+
+export interface CoachOption {
+  user_id: number;
+  name: string;
+  email: string;
+  cohort_count: number;
+}
+
+export interface UserDeletePreview {
+  user: AdminUserItem;
+  remove_automatically: {
+    sessions: number;
+    password_reset_tokens: number;
+    notifications: number;
+    synced_emails: number;
+  };
+  optional_chat_history: { threads: number; messages: number };
+  soft_delete_trainer: { trainer_id: number; skill_set: string } | null;
+  blocking_cohorts: Array<{ cohort_id: number; cohort_code: string; status: string }>;
+  kept_history: { audit_logs: number; bulk_jobs: number };
+  blocked: boolean;
+}
+
+export interface ThreadStateResponse {
+  thread_id: string;
+  version: number;
+  new_messages: HistoryMessage[];
+  pending_hitl: HITLRequest | null;
+  active_bulk_jobs: BulkJobStatus[];
 }
 
 export interface AuditLogItem {
@@ -205,6 +240,7 @@ export interface CardData {
   hitl?: HITLRequest;
   notifications?: NotificationItem[];
   summary?: Record<string, unknown>;
+  coaches?: CoachOption[];
 }
 
 export interface ChatMessage {
@@ -262,6 +298,7 @@ export interface ThreadSummary {
 
 export interface HistoryMessage {
   message_id: number;
+  sequence?: number;
   role: 'user' | 'assistant' | 'system';
   content: string;
   tool_events?: Array<Record<string, unknown>>;

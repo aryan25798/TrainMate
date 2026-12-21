@@ -196,8 +196,8 @@ async def refresh_session(
         user_id = int(consumed["user_id"])
         active_role = normalize_role(str(consumed["active_role"]))
         user_row = await user_repo.get_user_by_id(conn, user_id)
-        if user_row is None:
-            raise ApiError(401, "unauthorized", "User account no longer exists")
+        if user_row is None or not user_row.get("active", True) or user_row.get("deleted_at") is not None:
+            raise ApiError(401, "unauthorized", "User account is deactivated or no longer exists")
 
         available_roles = await user_repo.get_user_roles(conn, user_id, str(user_row["role"]))
         if active_role not in available_roles:

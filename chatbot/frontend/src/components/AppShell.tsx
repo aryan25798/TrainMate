@@ -155,7 +155,9 @@ export function AppShell({ children }: AppShellProps) {
   if (!user) return <>{children}</>;
 
   const unreadCount = unreadQuery.data?.unread_count ?? 0;
-  const activeThreadParam = new URLSearchParams(location.search).get('thread');
+  const activeThreadParam = location.pathname.startsWith('/chat/')
+    ? decodeURIComponent(location.pathname.slice('/chat/'.length))
+    : new URLSearchParams(location.search).get('thread');
 
   const handleThreadsScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -183,7 +185,7 @@ export function AppShell({ children }: AppShellProps) {
 
   const handleSelectThread = (tid: string) => {
     setMobileOpen(false);
-    navigate(`/?thread=${encodeURIComponent(tid)}`);
+    navigate(`/chat/${encodeURIComponent(tid)}`);
   };
 
   const handleRoleChange = async (role: Role) => {

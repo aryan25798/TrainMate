@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { CoachSelectorCard } from '../components/CoachSelectorCard';
 import { ConfirmationCard } from '../components/ConfirmationCard';
 import { ScoreBreakdownCard } from '../components/ScoreBreakdownCard';
 import { StatusBadge } from '../components/StatusBadge';
@@ -82,5 +83,35 @@ describe('Structured UI Components', () => {
 
     expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
     expect(screen.getByText(/Recorded decision:/)).toBeInTheDocument();
+  });
+
+  it('renders CoachSelectorCard with no default selection, live search, and unassigned option', () => {
+    const onSelect = vi.fn();
+    render(
+      <CoachSelectorCard
+        coaches={[
+          { user_id: 10, name: 'Priya Sharma', email: 'priya@cognizant.com', cohort_count: 3 },
+          { user_id: 11, name: 'Amit Verma', email: 'amit@cognizant.com', cohort_count: 1 },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+
+    const submitBtn = screen.getByRole('button', { name: 'Use selected owner' });
+    expect(submitBtn).toBeDisabled();
+
+    // Filter down to Priya
+    fireEvent.change(screen.getByLabelText('Search coach by name or email'), {
+      target: { value: 'priya' },
+    });
+    expect(screen.getByText('Priya Sharma')).toBeInTheDocument();
+    expect(screen.queryByText('Amit Verma')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Priya Sharma'));
+    expect(submitBtn).toBeEnabled();
+    fireEvent.click(submitBtn);
+    expect(onSelect).toHaveBeenCalledWith(
+      'Assign Coach Priya Sharma (user_id: 10) as the cohort owner.',
+    );
   });
 });

@@ -141,13 +141,17 @@ async def allocate_locked_cohort_in_tx(
             updated_by=caller.user_id,
         )
         assert updated is not None
-        await notification_repo.create_notification(
-            conn,
-            cohort_id=cohort_id,
-            receiver_user_id=int(locked_cohort["coach_user_id"]),
-            notification_type="ALLOCATION_PENDING",
-            message=f"No eligible trainer was found for cohort {cohort_input.cohort_code}. Status set to UNASSIGNED.",
-        )
+        if locked_cohort.get("coach_user_id") is not None:
+            await notification_repo.create_notification(
+                conn,
+                cohort_id=cohort_id,
+                receiver_user_id=int(locked_cohort["coach_user_id"]),
+                notification_type="ALLOCATION_PENDING",
+                message=(
+                    f"No eligible trainer was found for cohort {cohort_input.cohort_code}. "
+                    "Status set to UNASSIGNED."
+                ),
+            )
         for admin_id in await user_repo.list_admin_user_ids(conn):
             await notification_repo.create_notification(
                 conn,
@@ -185,13 +189,14 @@ async def allocate_locked_cohort_in_tx(
         notification_type="COHORT_ASSIGNMENT",
         message=f"You have been assigned to lead cohort {cohort_input.cohort_code} ({cohort_input.required_skill}).",
     )
-    await notification_repo.create_notification(
-        conn,
-        cohort_id=cohort_id,
-        receiver_user_id=int(locked_cohort["coach_user_id"]),
-        notification_type="TRAINER_ASSIGNED",
-        message=f"{winner_name} has been assigned to your cohort {cohort_input.cohort_code}.",
-    )
+    if locked_cohort.get("coach_user_id") is not None:
+        await notification_repo.create_notification(
+            conn,
+            cohort_id=cohort_id,
+            receiver_user_id=int(locked_cohort["coach_user_id"]),
+            notification_type="TRAINER_ASSIGNED",
+            message=f"{winner_name} has been assigned to your cohort {cohort_input.cohort_code}.",
+        )
 
     refreshed = await cohort_repo.get_cohort_by_id(conn, cohort_id)
     return refreshed or updated, winner_eval

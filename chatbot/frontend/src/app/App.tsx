@@ -56,6 +56,8 @@ function AuthenticatedRoutes() {
       >
         <Routes>
           <Route path="/" element={<ChatWorkspace />} />
+          <Route path="/chat" element={<ChatWorkspace />} />
+          <Route path="/chat/:threadId" element={<ChatWorkspace />} />
           <Route path="/cohorts" element={<CohortsPage />} />
           <Route path="/cohorts/:cohortId" element={<CohortDetailPage />} />
           <Route path="/trainers" element={<TrainersPage />} />

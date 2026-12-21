@@ -23,6 +23,7 @@ async def append_audit_log(
     thread_id: str | None = None,
     idempotency_key: str | None = None,
     request_id: str | None = None,
+    actor_email: str | None = None,
 ) -> int:
     redacted_args = redact_dict(args)
     redacted_summary = redact_dict(result_summary)
@@ -30,16 +31,17 @@ async def append_audit_log(
         await cur.execute(
             """
             INSERT INTO chatbot.agent_audit_log (
-                actor_user_id, actor_role, action_type, tool_name,
+                actor_user_id, actor_role, actor_email, action_type, tool_name,
                 redacted_args, result_status, result_summary,
                 thread_id, idempotency_key, request_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING audit_id
             """,
             (
                 actor_user_id,
                 actor_role,
+                actor_email,
                 action_type,
                 tool_name,
                 Jsonb(redacted_args),
@@ -90,7 +92,8 @@ async def list_audit_logs(
     params.append(limit + 1)
     stmt = sql.SQL(
         """
-        SELECT a.audit_id, a.actor_user_id, u.name AS actor_name, u.email AS actor_email,
+        SELECT a.audit_id, a.actor_user_id, u.name AS actor_name,
+               COALESCE(a.actor_email, u.email) AS actor_email,
                a.actor_role, a.action_type, a.tool_name, a.redacted_args,
                a.result_status, a.result_summary, a.thread_id, a.request_id, a.created_at
         FROM chatbot.agent_audit_log a

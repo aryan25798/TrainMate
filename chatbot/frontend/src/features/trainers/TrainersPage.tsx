@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { TrainerCard } from '../../components/TrainerCard';
 import { createTrainer, fetchTrainers } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
@@ -11,8 +12,9 @@ const PAGE_SIZE = 24;
 export default function TrainersPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
+  const [debouncedQuery, setDebouncedQuery] = useState(() => (searchParams.get('q') ?? '').trim());
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -38,9 +40,13 @@ export default function TrainersPage() {
   });
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(search.trim()), 300);
+    const t = window.setTimeout(() => {
+      const trimmed = search.trim();
+      setDebouncedQuery(trimmed);
+      setSearchParams(trimmed ? { q: trimmed } : {}, { replace: true });
+    }, 300);
     return () => window.clearTimeout(t);
-  }, [search]);
+  }, [search, setSearchParams]);
 
   const trainersQuery = useInfiniteQuery({
     queryKey: ['trainers', debouncedQuery],

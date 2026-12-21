@@ -317,13 +317,14 @@ async def tool_override_trainer(
             notification_type="TRAINER_REPLACED",
             message=f"You have been unassigned from cohort {code}.",
         )
-    await notification_repo.create_notification(
-        conn,
-        cohort_id=args.cohort_id,
-        receiver_user_id=int(cohort["coach_user_id"]),
-        notification_type="TRAINER_REASSIGNED",
-        message=f"Trainer for cohort {code} was changed to {new_trainer['name']}. Reason: {reason}",
-    )
+    if cohort.get("coach_user_id") is not None:
+        await notification_repo.create_notification(
+            conn,
+            cohort_id=args.cohort_id,
+            receiver_user_id=int(cohort["coach_user_id"]),
+            notification_type="TRAINER_REASSIGNED",
+            message=f"Trainer for cohort {code} was changed to {new_trainer['name']}. Reason: {reason}",
+        )
 
     refreshed = await cohort_repo.get_cohort_by_id(conn, args.cohort_id)
     serialized = serialize_row(refreshed or updated)

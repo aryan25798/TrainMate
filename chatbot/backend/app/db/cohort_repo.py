@@ -143,7 +143,7 @@ async def search_cohorts(
                tu.name AS assigned_trainer_name, tu.email AS assigned_trainer_email,
                (t.deleted_at IS NOT NULL) AS assigned_trainer_deleted
         FROM public.cohort c
-        JOIN public.users cu ON cu.user_id = c.coach_user_id
+        LEFT JOIN public.users cu ON cu.user_id = c.coach_user_id
         LEFT JOIN public.trainer t ON t.trainer_id = c.assigned_trainer_id
         LEFT JOIN public.users tu ON tu.user_id = t.user_id
         {where_clause}
@@ -173,7 +173,7 @@ async def get_cohort_by_id(
                t.current_workload AS trainer_current_workload,
                (t.deleted_at IS NOT NULL) AS assigned_trainer_deleted
         FROM public.cohort c
-        JOIN public.users cu ON cu.user_id = c.coach_user_id
+        LEFT JOIN public.users cu ON cu.user_id = c.coach_user_id
         LEFT JOIN public.trainer t ON t.trainer_id = c.assigned_trainer_id
         LEFT JOIN public.users tu ON tu.user_id = t.user_id
         WHERE c.cohort_id = %s
@@ -286,7 +286,7 @@ async def insert_cohort(
     end_date: date,
     location: str,
     vertical: str,
-    coach_user_id: int,
+    coach_user_id: int | None,
     updated_by: int,
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
@@ -491,6 +491,44 @@ async def restore_cohort_row(
             RETURNING *
             """,
             (updated_by, cohort_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def list_cohorts_by_coach(conn: AsyncConnection[Any], coach_user_id: int) -> list[dict[str, Any]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT cohort_id, cohort_code, status, required_skill, start_date, end_date
+            FROM public.cohort
+            WHERE coach_user_id = %s AND deleted_at IS NULL
+            ORDER BY cohort_id ASC
+            """,
+            (coach_user_id,),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def reassign_cohort_coach(
+    conn: AsyncConnection[Any],
+    cohort_id: int,
+    new_coach_user_id: int | None,
+    *,
+    updated_by: int,
+) -> dict[str, Any] | None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE public.cohort
+            SET coach_user_id = %s,
+                updated_date = NOW(),
+                updated_by = %s,
+                version = version + 1
+            WHERE cohort_id = %s AND deleted_at IS NULL
+            RETURNING *
+            """,
+            (new_coach_user_id, updated_by, cohort_id),
         )
         row = await cur.fetchone()
         return dict(row) if row else None

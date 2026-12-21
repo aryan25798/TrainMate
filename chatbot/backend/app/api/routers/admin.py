@@ -56,6 +56,8 @@ class CohortCreateBody(BaseModel):
     end_date: date
     location: str = Field(min_length=1, max_length=100)
     vertical: str = Field(default="General", min_length=1, max_length=100)
+    coach_user_id: int | None = Field(default=None, gt=0)
+    leave_unassigned: bool = False
 
 
 class CohortPatchBody(BaseModel):
@@ -96,7 +98,7 @@ async def create_cohort_rest(
     res = await _mcp(request).call_tool(
         caller=caller,
         tool_name="create_cohort",
-        arguments=body.model_dump(mode="json"),
+        arguments={**body.model_dump(mode="json"), "source": "form"},
         thread_id="admin-console",
     )
     return _handle_tool_result(res, response)
@@ -312,7 +314,7 @@ class UserCreateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=100)
     email: str = Field(min_length=3, max_length=150)
-    password: str = Field(min_length=6, max_length=255)
+    password: str | None = Field(default=None, min_length=6, max_length=255)
     role: Literal["ADMIN", "COACH", "TRAINER"]
 
 
@@ -321,11 +323,41 @@ class UserPatchBody(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     email: str | None = Field(default=None, min_length=3, max_length=150)
     role: Literal["ADMIN", "COACH", "TRAINER"] | None = None
+    active: bool | None = None
+    confirm_email_change: bool = False
 
 
 class ResetPasswordBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    new_password: str = Field(min_length=6, max_length=255)
+    new_password: str | None = Field(default=None, min_length=6, max_length=255)
+
+
+class SafeDeleteUserBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_email: str = Field(min_length=3, max_length=150)
+    delete_chat_history: bool = True
+    cohort_reassignments: dict[str, int | None] = Field(default_factory=dict)
+
+
+@router.get("/coaches")
+async def list_coaches_rest(
+    request: Request,
+    response: Response,
+    query: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=5000),
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"limit": limit, "offset": offset}
+    if query:
+        args["query"] = query
+    res = await _mcp(request).call_tool(
+        caller=caller,
+        tool_name="list_coaches",
+        arguments=args,
+        thread_id="admin-console",
+    )
+    return _handle_tool_result(res, response)
 
 
 @router.get("/users")
@@ -406,13 +438,83 @@ async def update_user_rest(
     return _handle_tool_result(res, response)
 
 
+@router.get("/users/{user_id}/delete-preview")
+async def delete_user_preview_rest(
+    user_id: int,
+    request: Request,
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+) -> dict[str, Any]:
+    if caller.role != Role.ADMIN:
+        raise ApiError(403, "forbidden", "Only ADMIN can inspect user delete preview")
+    from app.config import get_settings
+    from app.db import user_repo
+    from app.db.transactions import rls_transaction
+
+    db = request.app.state.db
+    settings = get_settings()
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+    ) as conn:
+        preview = await user_repo.get_user_delete_preview(conn, user_id)
+    if preview is None:
+        raise ApiError(404, "not_found", f"User #{user_id} not found")
+    return preview
+
+
 @router.delete("/users/{user_id}")
 async def delete_user_rest(
     user_id: int,
     request: Request,
     response: Response,
+    body: SafeDeleteUserBody | None = None,
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
 ) -> dict[str, Any]:
+    if body is not None:
+        if caller.role != Role.ADMIN:
+            raise ApiError(403, "forbidden", "Only ADMIN can delete users")
+        if user_id == caller.user_id:
+            raise ApiError(422, "validation_error", "You cannot delete your own account.")
+        from app.config import get_settings
+        from app.db import audit_repo, user_repo
+        from app.db.transactions import rls_transaction
+
+        db = request.app.state.db
+        settings = get_settings()
+        reassignments = {int(k): v for k, v in body.cohort_reassignments.items()}
+        async with rls_transaction(
+            db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="write"
+        ) as conn:
+            target = await user_repo.get_user_by_id(conn, user_id)
+            if target is None:
+                raise ApiError(404, "not_found", f"User #{user_id} not found")
+            if body.confirm_email.strip().lower() != str(target["email"]).strip().lower():
+                raise ApiError(422, "validation_error", "Typed email does not match this user's email address.")
+            if str(target["role"]).upper() == "ADMIN" and await user_repo.count_admin_users(conn) <= 1:
+                raise ApiError(422, "validation_error", "Cannot delete the last remaining Admin account.")
+            try:
+                summary = await user_repo.execute_safe_user_delete(
+                    conn,
+                    target_user_id=user_id,
+                    actor_user_id=caller.user_id,
+                    delete_chat_history=body.delete_chat_history,
+                    cohort_reassignments=reassignments,
+                )
+            except ValueError as exc:
+                raise ApiError(409, "conflict", str(exc)) from exc
+            await audit_repo.append_audit_log(
+                conn,
+                actor_user_id=caller.user_id,
+                actor_role=caller.role.value,
+                actor_email=caller.email,
+                action_type="USER_DELETED",
+                tool_name="delete_user",
+                args={"user_id": user_id, "deleted_user_email": str(target["email"])},
+                result_status="OK",
+                result_summary=summary,
+                thread_id="admin-console",
+            )
+        return {"deleted": True, "user_id": user_id, "email": str(target["email"]), "summary": summary}
+
     res = await _mcp(request).call_tool(
         caller=caller,
         tool_name="delete_user",
@@ -422,18 +524,22 @@ async def delete_user_rest(
     return _handle_tool_result(res, response)
 
 
+@router.post("/users/{user_id}/password-reset")
 @router.post("/users/{user_id}/reset-password")
 async def reset_user_password_rest(
     user_id: int,
-    body: ResetPasswordBody,
     request: Request,
     response: Response,
+    body: ResetPasswordBody | None = None,
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
 ) -> dict[str, Any]:
+    args: dict[str, Any] = {"user_id": user_id}
+    if body is not None and body.new_password:
+        args["new_password"] = body.new_password
     res = await _mcp(request).call_tool(
         caller=caller,
         tool_name="reset_user_password",
-        arguments={"user_id": user_id, "new_password": body.new_password},
+        arguments=args,
         thread_id="admin-console",
     )
     return _handle_tool_result(res, response)

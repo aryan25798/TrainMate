@@ -159,6 +159,7 @@ async def test_sse_stream_resilience_headers_and_error_event(
     )
     monkeypatch.setattr("app.db.conversation_repo.append_message", lambda *a, **k: _async_val(1))
     monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr("app.db.bulk_repo.list_active_bulk_jobs_for_thread", lambda *a, **k: _async_val([]))
 
     class _CrashingOrch:
         llm = None
@@ -256,6 +257,7 @@ async def test_50_parallel_new_chats_and_history_isolation(
     monkeypatch.setattr("app.db.conversation_repo.append_message", _append_msg)
     monkeypatch.setattr("app.db.conversation_repo.list_messages_paginated", _list_msgs)
     monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr("app.db.bulk_repo.list_active_bulk_jobs_for_thread", lambda *a, **k: _async_val([]))
 
     app = create_app(test_settings)
     app.state.db = type("DB", (), {"app_pool": object(), "health_check": staticmethod(lambda: _async_val(True))})()
@@ -314,8 +316,8 @@ async def test_50_parallel_new_chats_and_history_isolation(
             )
             assert r_page.status_code == 200
             body = r_page.json()
-            assert len(body["messages"]) == min(30, total)
-            assert body["has_more"] is (total > 30)
+            assert len(body["messages"]) == min(50, total)
+            assert body["has_more"] is (total > 50)
 
 
 @pytest.mark.unit
@@ -341,6 +343,7 @@ async def test_20_concurrent_users_chat_load(
     )
     monkeypatch.setattr("app.db.conversation_repo.append_message", lambda *a, **k: _async_val(1))
     monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr("app.db.bulk_repo.list_active_bulk_jobs_for_thread", lambda *a, **k: _async_val([]))
 
     app = create_app(test_settings)
     app.state.db = type("DB", (), {"app_pool": object(), "health_check": staticmethod(lambda: _async_val(True))})()
@@ -429,6 +432,7 @@ async def test_client_disconnect_completes_in_background_and_reconnect_resumes(
     )
     monkeypatch.setattr("app.db.conversation_repo.append_message", _append)
     monkeypatch.setattr("app.db.hitl_repo.get_pending_hitl_for_thread", lambda *a, **k: _async_val(None))
+    monkeypatch.setattr("app.db.bulk_repo.list_active_bulk_jobs_for_thread", lambda *a, **k: _async_val([]))
 
     run_started = asyncio.Event()
     allow_finish = asyncio.Event()

@@ -262,8 +262,9 @@ test('Two-section login, welcome screen, chat turn, sidebar collapse, HITL, emai
   await page.getByRole('button', { name: 'Toggle insights panel' }).click();
   await expect(page.getByText('Quick Insights')).toBeVisible();
 
-  // 3. Suggestion click -> chat turn + structured cohort table
-  await page.getByRole('button', { name: 'Show active cohorts' }).click();
+  // 3. Send prompt from composer -> chat turn + structured cohort table
+  await page.getByLabel('Message', { exact: true }).fill('Show active cohorts');
+  await page.getByRole('button', { name: 'Send message' }).click();
   await expect(page.getByText('Completed 1 operation')).toBeVisible();
   await expect(page.getByText('Rahul Kumar').first()).toBeVisible();
 
@@ -434,7 +435,7 @@ test('Large dataset cursor pagination and message virtualization (1000 threads, 
   // Open Thread 1000 -> loads latest page and virtualizes DOM nodes (> 80 messages)
   await page.getByRole('button', { name: 'Cohort Ops Thread 1000' }).click();
   await expect(page.getByText('Operational message #1500 in thread-1000')).toBeVisible();
-  expect(historyRequests[0]).toEqual({ beforeCursor: null, limit: '30' });
+  expect(historyRequests[0]).toEqual({ beforeCursor: null, limit: '50' });
 
   const initialRenderedRows = await page.locator('[data-testid="chat-message-row"]').count();
   expect(initialRenderedRows).toBeLessThan(40);

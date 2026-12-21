@@ -110,13 +110,34 @@ async def get_thread(conn: AsyncConnection[Any], thread_id: str) -> dict[str, An
         await cur.execute(
             """
             SELECT id AS thread_id, user_id, active_role, title, last_message_preview,
-                   message_count, archived, created_at, updated_at
+                   message_count, version, archived, created_at, updated_at
             FROM chatbot.chat_thread
             WHERE id = %s
             """,
             (thread_id,),
         )
         return await cur.fetchone()
+
+
+async def bump_thread_version(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+) -> int:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE chatbot.chat_thread
+            SET version = COALESCE(version, 1) + 1,
+                updated_at = NOW()
+            WHERE id = %s AND user_id = %s
+            RETURNING version
+            """,
+            (thread_id, user_id),
+        )
+        row = await cur.fetchone()
+        return int(row["version"]) if row and row.get("version") is not None else 1
 
 
 async def list_threads(
@@ -206,6 +227,7 @@ async def append_message(
             """
             UPDATE chatbot.chat_thread
             SET message_count = message_count + 1,
+                version = COALESCE(version, 1) + 1,
                 last_message_preview = CASE WHEN %s <> '' THEN %s ELSE last_message_preview END,
                 updated_at = NOW()
             WHERE id = %s AND user_id = %s
@@ -317,3 +339,42 @@ async def list_messages_paginated(
     for r in slice_desc:
         r["cards"] = _truncate_structured(r.get("cards"))
     return slice_desc, next_cursor, has_more
+
+
+async def list_messages_after_sequence(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+    after_sequence: int = 0,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT m.id AS message_id, m.thread_id, m.user_id, m.role, m.content,
+                   m.tool_events, m.structured AS cards, m.hitl_id, m.created_at, m.sequence,
+                   h.status AS hitl_status, h.action_name AS hitl_action_name,
+                   h.consequence_summary AS hitl_consequence_summary, h.expires_at AS hitl_expires_at,
+                   h.target_ids AS hitl_target_ids, h.decided_at AS hitl_decided_at
+            FROM chatbot.chat_message m
+            LEFT JOIN chatbot.hitl_request h ON h.hitl_id = m.hitl_id
+            WHERE m.thread_id = %s AND m.user_id = %s AND m.sequence > %s
+            ORDER BY m.sequence ASC
+            LIMIT %s
+            """,
+            (thread_id, user_id, after_sequence, limit),
+        )
+        rows = [dict(r) for r in await cur.fetchall()]
+    for r in rows:
+        r["cards"] = _truncate_structured(r.get("cards"))
+    return rows
+
+
+async def delete_user_chat_history(conn: AsyncConnection[Any], user_id: int) -> dict[str, int]:
+    async with conn.cursor() as cur:
+        await cur.execute("DELETE FROM chatbot.chat_message WHERE user_id = %s", (user_id,))
+        msg_cnt = cur.rowcount
+        await cur.execute("DELETE FROM chatbot.chat_thread WHERE user_id = %s", (user_id,))
+        thread_cnt = cur.rowcount
+    return {"messages_deleted": msg_cnt, "threads_deleted": thread_cnt}

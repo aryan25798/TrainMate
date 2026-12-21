@@ -91,10 +91,15 @@ async def chat_stream(
     payload: ChatRequest,
     request: Request,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    after_seq_param: int = Query(default=0, ge=0, alias="after_seq"),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> StreamingResponse:
+    after_seq = after_seq_param
+    if last_event_id and last_event_id.strip().isdigit():
+        after_seq = max(after_seq, int(last_event_id.strip()))
     if not idempotency_key or not idempotency_key.strip():
         raise ApiError(400, "missing_idempotency_key", "Idempotency-Key header is required")
     if len(payload.message) > settings.max_chat_message_chars:
@@ -118,7 +123,9 @@ async def chat_stream(
                 "idempotency_conflict",
                 "Idempotency-Key already used with a different request payload",
             )
-        return StreamingResponse(existing_run.subscribe(), media_type="text/event-stream", headers=_SSE_HEADERS)
+        return StreamingResponse(
+            existing_run.subscribe(after_seq=after_seq), media_type="text/event-stream", headers=_SSE_HEADERS
+        )
 
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
         state, existing = await idempotency_repo.acquire_idempotency_key(
@@ -138,7 +145,7 @@ async def chat_stream(
             recheck_run = run_manager.get(caller.user_id, idem_key)
             if recheck_run is not None:
                 return StreamingResponse(
-                    recheck_run.subscribe(),
+                    recheck_run.subscribe(after_seq=after_seq),
                     media_type="text/event-stream",
                     headers=_SSE_HEADERS,
                 )
@@ -220,6 +227,9 @@ async def chat_stream(
             async def _replay_stream() -> AsyncIterator[str]:
                 yield _format_sse("started", {"thread_id": thread_id, "request_id": req_id, "replay": True})
                 for ev in stored.get("events", []):
+                    ev_seq = ev.get("seq")
+                    if isinstance(ev_seq, int) and ev_seq <= after_seq:
+                        continue
                     yield _format_sse(str(ev["event"]), dict(ev["data"]))
 
             return StreamingResponse(_replay_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
@@ -557,6 +567,7 @@ async def confirm_hitl(
                 content=f"Action cancelled: {action_name}.",
                 hitl_id=payload.hitl_id,
             )
+            await conversation_repo.bump_thread_version(conn, thread_id=payload.thread_id, user_id=caller.user_id)
             HITL_DECISIONS_TOTAL.labels(action=action_name, decision="REJECT").inc()
             return {
                 "hitl_id": payload.hitl_id,
@@ -746,7 +757,7 @@ async def list_threads(
 @router.get("/history")
 async def get_history(
     thread_id: str = Query(min_length=1, max_length=128),
-    limit: int = Query(default=30, ge=1, le=100),
+    limit: int = Query(default=50, ge=1, le=100),
     before_cursor: str | None = Query(default=None, max_length=128),
     caller: CallerContext = Depends(get_current_caller),  # noqa: B008
     db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
@@ -757,10 +768,10 @@ async def get_history(
         thread = await conversation_repo.get_thread(conn, thread_id)
         if thread is not None and int(thread["user_id"]) != caller.user_id:
             raise ApiError(404, "not_found", "Thread not found")
+        thread_version = int(thread.get("version") or 1) if thread else 1
         items, next_cursor, has_more = await conversation_repo.list_messages_paginated(
             conn, thread_id=thread_id, user_id=caller.user_id, limit=limit, before_cursor=before_cursor
         )
-        # Hydrate live HITL card states from DB so pending cards survive page reloads
         hitl_ids = [str(m["hitl_id"]) for m in items if m.get("hitl_id")]
         hitl_map = await hitl_repo.get_hitls_by_ids(conn, hitl_ids, user_id=caller.user_id)
         for m in items:
@@ -780,12 +791,61 @@ async def get_history(
                 m["cards"] = updated_cards
         pending_row = await hitl_repo.get_pending_hitl_for_thread(conn, thread_id=thread_id, user_id=caller.user_id)
         pending_hitl = hitl_repo.serialize_hitl_card(pending_row) if pending_row else None
+        active_jobs = await bulk_repo.list_active_bulk_jobs_for_thread(
+            conn, thread_id=thread_id, user_id=caller.user_id
+        )
     return {
         "thread_id": thread_id,
+        "thread_version": thread_version,
         "messages": items,
         "next_cursor": next_cursor,
         "has_more": has_more,
         "pending_hitl": pending_hitl,
+        "active_bulk_jobs": [
+            {**j, "job_id": str(j["job_id"]), "hitl_id": str(j["hitl_id"]) if j.get("hitl_id") else None}
+            for j in active_jobs
+        ],
+    }
+
+
+@router.get("/threads/{thread_id}/state")
+async def get_thread_state(
+    thread_id: str,
+    after_sequence: int = Query(default=0, ge=0),
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+    db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    """Lightweight multi-tab sync endpoint returning thread version, delta messages, pending card, and active jobs."""
+    assert db.app_pool is not None
+    async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+        thread = await conversation_repo.get_thread(conn, thread_id)
+        if thread is None:
+            return {
+                "thread_id": thread_id,
+                "version": 0,
+                "new_messages": [],
+                "pending_hitl": None,
+                "active_bulk_jobs": [],
+            }
+        if int(thread["user_id"]) != caller.user_id:
+            raise ApiError(404, "not_found", "Thread not found")
+        new_msgs = await conversation_repo.list_messages_after_sequence(
+            conn, thread_id=thread_id, user_id=caller.user_id, after_sequence=after_sequence
+        )
+        pending_row = await hitl_repo.get_pending_hitl_for_thread(conn, thread_id=thread_id, user_id=caller.user_id)
+        active_jobs = await bulk_repo.list_active_bulk_jobs_for_thread(
+            conn, thread_id=thread_id, user_id=caller.user_id
+        )
+    return {
+        "thread_id": thread_id,
+        "version": int(thread.get("version") or 1),
+        "new_messages": new_msgs,
+        "pending_hitl": hitl_repo.serialize_hitl_card(pending_row) if pending_row else None,
+        "active_bulk_jobs": [
+            {**j, "job_id": str(j["job_id"]), "hitl_id": str(j["hitl_id"]) if j.get("hitl_id") else None}
+            for j in active_jobs
+        ],
     }
 
 

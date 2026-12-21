@@ -25,7 +25,8 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { CoachSelectorCard } from '../../components/CoachSelectorCard';
 import { CohortCard } from '../../components/CohortCard';
 import { CohortResultList } from '../../components/CohortResultList';
 import { ConfirmationCard } from '../../components/ConfirmationCard';
@@ -36,11 +37,12 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { ToolActivity } from '../../components/ToolActivity';
 import { TrainerCard } from '../../components/TrainerCard';
 import { TrainMateLogo } from '../../components/TrainMateLogo';
-import { confirmHitlRequest, fetchHistory, streamChatTurn } from '../../lib/api';
+import { confirmHitlRequest, fetchHistory, fetchThreadState, streamChatTurn } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { useShell } from '../../lib/shellContext';
 import { useTheme } from '../../lib/themeContext';
 import type {
+  BulkJobStatus,
   CardData,
   ChatMessage,
   HITLRequest,
@@ -89,6 +91,34 @@ function makeId(): string {
 }
 
 const INSIGHTS_STORAGE_KEY = 'tm_insights_collapsed';
+
+function readDraft(tid: string): string {
+  try {
+    return window.localStorage.getItem(`tm_draft_${tid}`) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeDraft(tid: string, value: string): void {
+  try {
+    if (value) {
+      window.localStorage.setItem(`tm_draft_${tid}`, value);
+    } else {
+      window.localStorage.removeItem(`tm_draft_${tid}`);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeDraft(tid: string): void {
+  try {
+    window.localStorage.removeItem(`tm_draft_${tid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type ConnectionStatus = 'idle' | 'waking' | 'reconnecting' | 'offline';
 
@@ -288,15 +318,17 @@ export default function ChatWorkspace() {
   const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { threadId: paramThread } = useParams<{ threadId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const urlThread = searchParams.get('thread');
+  const urlThread = paramThread || searchParams.get('thread');
   const urlNew = searchParams.get('new');
 
   const [threadId, setThreadId] = useState<string>(() => urlThread || makeId());
   const [isLocalNewThread, setIsLocalNewThread] = useState<boolean>(() => !urlThread);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState('');
+  const [activeBulkJobs, setActiveBulkJobs] = useState<BulkJobStatus[]>([]);
+  const [draft, setDraft] = useState<string>(() => readDraft(urlThread || 'new'));
   const [streaming, setStreaming] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('idle');
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -372,6 +404,9 @@ export default function ChatWorkspace() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const activeThreadRef = useRef<string>(threadId);
+  const isLocalNewRef = useRef<boolean>(isLocalNewThread);
+  const threadVersionRef = useRef<number | null>(null);
+  const lastSequenceRef = useRef<number>(0);
   const tokenBufferRef = useRef<string>('');
   const rafIdRef = useRef<number | null>(null);
   const nearBottomRef = useRef(true);
@@ -382,7 +417,12 @@ export default function ChatWorkspace() {
 
   useEffect(() => {
     activeThreadRef.current = threadId;
+    setDraft(readDraft(threadId));
   }, [threadId]);
+
+  useEffect(() => {
+    isLocalNewRef.current = isLocalNewThread;
+  }, [isLocalNewThread]);
 
   useEffect(() => {
     return () => {
@@ -406,6 +446,9 @@ export default function ChatWorkspace() {
       setIsLocalNewThread(false);
       setThreadId(urlThread);
       setMessages([]);
+      setActiveBulkJobs([]);
+      threadVersionRef.current = null;
+      lastSequenceRef.current = 0;
       setStreamError(null);
       setOldestCursor(null);
       setHasOlder(false);
@@ -428,6 +471,9 @@ export default function ChatWorkspace() {
     setIsLocalNewThread(true);
     setThreadId(makeId());
     setMessages([]);
+    setActiveBulkJobs([]);
+    threadVersionRef.current = null;
+    lastSequenceRef.current = 0;
     setStreamError(null);
     setLastFailedSend(null);
     setOldestCursor(null);
@@ -441,7 +487,7 @@ export default function ChatWorkspace() {
 
   const historyQuery = useQuery({
     queryKey: ['history', threadId],
-    queryFn: ({ signal }) => fetchHistory(threadId, { limit: 30, signal }),
+    queryFn: ({ signal }) => fetchHistory(threadId, { limit: 50, signal }),
     enabled: Boolean(user) && Boolean(threadId) && !isLocalNewThread,
     staleTime: 30_000,
   });
@@ -450,6 +496,15 @@ export default function ChatWorkspace() {
     if (!historyQuery.data || isLocalNewThread) return;
     if (historyQuery.data.thread_id && historyQuery.data.thread_id !== threadId) return;
     const mapped = mapHistoryMessages(threadId, historyQuery.data.messages);
+    let maxSeq = 0;
+    for (const m of historyQuery.data.messages) {
+      if (typeof m.sequence === 'number' && m.sequence > maxSeq) maxSeq = m.sequence;
+    }
+    lastSequenceRef.current = maxSeq;
+    if (typeof historyQuery.data.thread_version === 'number') {
+      threadVersionRef.current = historyQuery.data.thread_version;
+    }
+    setActiveBulkJobs(historyQuery.data.active_bulk_jobs ?? []);
     const pending = historyQuery.data.pending_hitl;
     if (
       pending &&
@@ -470,6 +525,56 @@ export default function ChatWorkspace() {
     setLoadOlderError(null);
   }, [historyQuery.data, threadId, isLocalNewThread]);
 
+  // Multi-tab sync (Section 11.4): poll thread version every 4s while visible and idle
+  useEffect(() => {
+    if (!user || !threadId || isLocalNewThread || streaming) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (document.visibilityState !== 'visible' || cancelled) return;
+      try {
+        const state = await fetchThreadState(threadId, lastSequenceRef.current);
+        if (cancelled || activeThreadRef.current !== threadId) return;
+        const versionChanged =
+          threadVersionRef.current !== null && state.version !== threadVersionRef.current;
+        threadVersionRef.current = state.version;
+        setActiveBulkJobs(state.active_bulk_jobs ?? []);
+
+        if (state.new_messages && state.new_messages.length > 0) {
+          const incoming = mapHistoryMessages(threadId, state.new_messages);
+          let maxSeq = lastSequenceRef.current;
+          for (const m of state.new_messages) {
+            if (typeof m.sequence === 'number' && m.sequence > maxSeq) maxSeq = m.sequence;
+          }
+          lastSequenceRef.current = maxSeq;
+          setMessages((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            const fresh = incoming.filter((m) => !seen.has(m.id));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        }
+
+        const remoteHitlId = state.pending_hitl?.hitl_id ?? null;
+        const remoteHitlStatus = state.pending_hitl?.status ?? null;
+        const localHitlId = activeHitl?.hitl_id ?? null;
+        const localHitlStatus = activeHitl?.status ?? null;
+        if (
+          versionChanged ||
+          remoteHitlId !== localHitlId ||
+          remoteHitlStatus !== localHitlStatus
+        ) {
+          void queryClient.invalidateQueries({ queryKey: ['history', threadId] });
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user, threadId, isLocalNewThread, streaming, activeHitl, queryClient]);
+
   const loadOlderMessages = useCallback(async () => {
     if (!threadId || !hasOlder || !oldestCursor || loadingOlder) return;
     const el = scrollRef.current;
@@ -482,7 +587,7 @@ export default function ChatWorkspace() {
     setLoadingOlder(true);
     setLoadOlderError(null);
     try {
-      const res = await fetchHistory(threadId, { beforeCursor: oldestCursor, limit: 30 });
+      const res = await fetchHistory(threadId, { beforeCursor: oldestCursor, limit: 50 });
       const older = mapHistoryMessages(threadId, res.messages);
       setMessages((prev) => {
         const existingIds = new Set(prev.map((m) => m.id));
@@ -551,30 +656,6 @@ export default function ChatWorkspace() {
     getItemKey: (index) => messages[index]?.id ?? index,
   });
 
-  const roleSuggestions = useMemo(() => {
-    if (user?.role === 'ADMIN') {
-      return [
-        'Show active cohorts',
-        'Find available trainers',
-        'Check pending allocations',
-        'View my notifications',
-      ];
-    }
-    if (user?.role === 'COACH') {
-      return [
-        'Show active cohorts',
-        'Find available trainers',
-        'Check pending allocations',
-        'View my notifications',
-      ];
-    }
-    return [
-      'Show my assigned cohorts',
-      'What is my current workload capacity?',
-      'View my notifications',
-    ];
-  }, [user?.role]);
-
   const sendMessage = useCallback(
     async (text: string, existingKey?: string, existingAssistantId?: string) => {
       const trimmed = text.trim();
@@ -589,8 +670,14 @@ export default function ChatWorkspace() {
       setStreamError(null);
       setLastFailedSend(null);
       setConnectionStatus('idle');
+      if (isLocalNewRef.current) {
+        isLocalNewRef.current = false;
+        setIsLocalNewThread(false);
+        navigate(`/chat/${encodeURIComponent(activeThreadId)}`, { replace: true });
+      }
       if (!existingKey) {
         setDraft('');
+        removeDraft(activeThreadId);
         setMessages((prev) => [
           ...prev,
           { id: userMsgId, role: 'user', content: trimmed },
@@ -826,7 +913,7 @@ export default function ChatWorkspace() {
         }
       }
     },
-    [queryClient, streaming, threadId, user?.role, user?.user_id],
+    [navigate, queryClient, streaming, threadId, user?.role, user?.user_id],
   );
 
   // Automatically resume a failed send when network connectivity comes back (ChatGPT-style)
@@ -892,6 +979,16 @@ export default function ChatWorkspace() {
   };
 
   const renderCard = (card: CardData, idx: number) => {
+    if (card.type === 'coach_selector' && Array.isArray(card.coaches)) {
+      return (
+        <CoachSelectorCard
+          key={`cs-${idx}`}
+          coaches={card.coaches}
+          disabled={streaming}
+          onSelect={(text) => void sendMessage(text)}
+        />
+      );
+    }
     if (card.type === 'cohort' && card.cohort) {
       return <CohortCard key={`c-${idx}`} cohort={card.cohort} />;
     }
@@ -1101,12 +1198,56 @@ export default function ChatWorkspace() {
           >
             <div className="chat-inner">
               {historyQuery.isLoading ? (
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
-                  Loading conversation...
+                <div
+                  aria-busy="true"
+                  aria-label="Loading conversation"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}
+                >
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      style={{
+                        height: i === 1 ? '72px' : '44px',
+                        width: i === 0 ? '60%' : i === 1 ? '85%' : '48%',
+                        alignSelf: i === 0 ? 'flex-end' : 'flex-start',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--glass-secondary)',
+                        border: '1px solid var(--glass-border)',
+                        opacity: 0.7,
+                      }}
+                    />
+                  ))}
                 </div>
               ) : null}
 
-              {/* Centered Welcome Screen */}
+              {historyQuery.isError ? (
+                <div
+                  role="alert"
+                  className="card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 'var(--space-2)',
+                    fontSize: 'var(--text-xs)',
+                    color: 'var(--status-danger-fg)',
+                    marginBottom: 'var(--space-3)',
+                  }}
+                >
+                  <span>Unable to load conversation history. Your draft is preserved.</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: '32px', fontSize: 'var(--text-xs)' }}
+                    onClick={() => void historyQuery.refetch()}
+                  >
+                    <RotateCcw size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {/* Centered Empty Thread State (Section 11.6) */}
               {messages.length === 0 && !historyQuery.isLoading ? (
                 <section
                   style={{
@@ -1116,7 +1257,7 @@ export default function ChatWorkspace() {
                     alignItems: 'center',
                     justifyContent: 'center',
                     textAlign: 'center',
-                    gap: '14px',
+                    gap: '10px',
                     maxWidth: '520px',
                     margin: '0 auto',
                     padding: '16px 8px',
@@ -1133,34 +1274,11 @@ export default function ChatWorkspace() {
                   >
                     What can I help with?
                   </h1>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'center',
-                      gap: '8px',
-                    }}
+                  <p
+                    style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}
                   >
-                    {roleSuggestions.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        className="btn"
-                        style={{
-                          minHeight: '38px',
-                          padding: '0 12px',
-                          fontSize: 'var(--text-xs)',
-                          borderRadius: '8px',
-                          background: 'var(--glass-secondary)',
-                          borderColor: 'var(--glass-border)',
-                        }}
-                        onClick={() => void sendMessage(prompt)}
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
+                    Ask about cohorts, trainers, allocations, or operational tasks.
+                  </p>
                 </section>
               ) : null}
 
@@ -1268,6 +1386,74 @@ export default function ChatWorkspace() {
             </button>
           ) : null}
 
+          {/* Active Bulk Job Progress Banner (Section 11.2) */}
+          {activeBulkJobs.length > 0 ? (
+            <div style={{ padding: '0 var(--space-3) var(--space-2)' }}>
+              <div
+                style={{
+                  maxWidth: '820px',
+                  margin: '0 auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                {activeBulkJobs.map((job) => {
+                  const pct =
+                    job.total_rows > 0
+                      ? Math.min(100, Math.round((job.processed_rows / job.total_rows) * 100))
+                      : 0;
+                  return (
+                    <div
+                      key={job.job_id}
+                      className="card"
+                      style={{
+                        padding: '8px 12px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        fontSize: 'var(--text-xs)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 'var(--space-2)',
+                        }}
+                      >
+                        <span style={{ fontWeight: 600 }}>
+                          {job.operation} ({job.entity})
+                        </span>
+                        <span className="num" style={{ color: 'var(--ink-secondary)' }}>
+                          {job.processed_rows} / {job.total_rows} · {job.status}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          height: '4px',
+                          borderRadius: '999px',
+                          background: 'var(--border-subtle)',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: '100%',
+                            background: 'var(--brand)',
+                            transition: 'width 200ms ease',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {/* Stream Error Banner with Retry */}
           {streamError ? (
             <div style={{ padding: '0 var(--space-3) var(--space-2)' }}>
@@ -1322,7 +1508,11 @@ export default function ChatWorkspace() {
                 rows={1}
                 className="composer-textarea"
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraft(val);
+                  writeDraft(threadId, val);
+                }}
                 onKeyDown={handleKeyDown}
                 placeholder="Message TrainMate..."
                 enterKeyHint="send"

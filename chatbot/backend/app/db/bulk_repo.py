@@ -300,3 +300,27 @@ async def finalize_bulk_job(
         row = await cur.fetchone()
         assert row is not None
         return dict(row)
+
+
+async def list_active_bulk_jobs_for_thread(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT job_id, hitl_id, entity, operation, status,
+                   total_rows, processed_rows, succeeded_rows, failed_rows, skipped_rows,
+                   last_committed_chunk, created_at
+            FROM chatbot.bulk_job
+            WHERE thread_id = %s
+              AND user_id = %s
+              AND status IN ('PENDING', 'RUNNING')
+            ORDER BY created_at DESC
+            LIMIT 10
+            """,
+            (thread_id, user_id),
+        )
+        return [dict(r) for r in await cur.fetchall()]

@@ -43,6 +43,7 @@ from app.mcp_server.schemas import (
     GetTrainerCapacityInput,
     GetUnreadCountInput,
     ListAuditLogsInput,
+    ListCoachesInput,
     ListNotificationsInput,
     ListTrainersInput,
     ListUnprocessedEmailsInput,
@@ -463,6 +464,17 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=bulk_tools.tool_propose_bulk_change,
         is_mutating=True,
         access="write",
+    ),
+    "list_coaches": ToolSpec(
+        name="list_coaches",
+        description=(
+            "List every active Coach with user_id, name, email, and cohort_count. "
+            "Admin MUST call this when creating a cohort without a specified Coach owner."
+        ),
+        input_model=ListCoachesInput,
+        handler=user_tools.tool_list_coaches,
+        is_mutating=False,
+        access="read",
     ),
     "get_bulk_job_status": ToolSpec(
         name="get_bulk_job_status",

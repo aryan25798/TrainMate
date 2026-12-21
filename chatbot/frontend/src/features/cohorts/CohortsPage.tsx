@@ -1,8 +1,9 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { CohortCard } from '../../components/CohortCard';
-import { createCohort, fetchCohorts } from '../../lib/api';
+import { createCohort, fetchCoaches, fetchCohorts } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { hasPermission } from '../../lib/types';
 
@@ -11,10 +12,13 @@ const PAGE_SIZE = 24;
 export default function CohortsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get('q') ?? '');
+  const [debouncedQuery, setDebouncedQuery] = useState(() => (searchParams.get('q') ?? '').trim());
   const [createOpen, setCreateOpen] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [ownerChoice, setOwnerChoice] = useState<string>('');
+  const isAdmin = user?.role === 'ADMIN';
   const [form, setForm] = useState({
     cohort_code: '',
     service_line: '',
@@ -27,10 +31,17 @@ export default function CohortsPage() {
     vertical: 'General',
   });
 
+  const coachesQuery = useQuery({
+    queryKey: ['coaches'],
+    queryFn: () => fetchCoaches(),
+    enabled: isAdmin && createOpen,
+  });
+
   const createMut = useMutation({
     mutationFn: createCohort,
     onSuccess: () => {
       setCreateOpen(false);
+      setOwnerChoice('');
       setCreateError(null);
       void queryClient.invalidateQueries({ queryKey: ['cohorts'] });
     },
@@ -39,9 +50,21 @@ export default function CohortsPage() {
   });
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(search.trim()), 300);
+    const t = window.setTimeout(() => {
+      const cleaned = search.trim();
+      setDebouncedQuery(cleaned);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (cleaned) next.set('q', cleaned);
+          else next.delete('q');
+          return next;
+        },
+        { replace: true },
+      );
+    }, 300);
     return () => window.clearTimeout(t);
-  }, [search]);
+  }, [search, setSearchParams]);
 
   const cohortsQuery = useInfiniteQuery({
     queryKey: ['cohorts', debouncedQuery],
@@ -165,7 +188,19 @@ export default function CohortsPage() {
             }}
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
-              createMut.mutate(form);
+              if (isAdmin && !ownerChoice) {
+                setCreateError('Please choose a Coach owner or Leave unassigned.');
+                return;
+              }
+              if (isAdmin) {
+                createMut.mutate({
+                  ...form,
+                  coach_user_id: ownerChoice === '__UNASSIGNED__' ? null : Number(ownerChoice),
+                  leave_unassigned: ownerChoice === '__UNASSIGNED__',
+                });
+              } else {
+                createMut.mutate(form);
+              }
             }}
           >
             <h2 style={{ margin: 0, fontSize: 'var(--text-md)' }}>Create Cohort</h2>
@@ -263,6 +298,32 @@ export default function CohortsPage() {
                 onChange={(e) => setForm({ ...form, required_skill: e.target.value })}
               />
             </label>
+            <label style={{ fontSize: 'var(--text-xs)' }}>
+              Coach Owner
+              {isAdmin ? (
+                <select
+                  className="input"
+                  aria-label="Coach owner"
+                  required
+                  value={ownerChoice}
+                  onChange={(e) => setOwnerChoice(e.target.value)}
+                >
+                  <option value="">-- Select a Coach --</option>
+                  {(coachesQuery.data?.coaches ?? []).map((ch) => (
+                    <option key={ch.user_id} value={String(ch.user_id)}>
+                      {ch.name} ({ch.email}) · {ch.cohort_count} cohorts
+                    </option>
+                  ))}
+                  <option value="__UNASSIGNED__">Leave unassigned</option>
+                </select>
+              ) : (
+                <input
+                  className="input"
+                  disabled
+                  value={`${user?.name ?? 'You'} (Locked to your Coach account)`}
+                />
+              )}
+            </label>
             <div
               style={{
                 display: 'flex',
@@ -274,7 +335,11 @@ export default function CohortsPage() {
               <button type="button" className="btn" onClick={() => setCreateOpen(false)}>
                 Cancel
               </button>
-              <button type="submit" className="btn btn-primary" disabled={createMut.isPending}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={createMut.isPending || (isAdmin && !ownerChoice)}
+              >
                 {createMut.isPending ? 'Creating...' : 'Create & Allocate'}
               </button>
             </div>

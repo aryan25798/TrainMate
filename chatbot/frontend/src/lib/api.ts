@@ -4,6 +4,7 @@ import type {
   AuthSession,
   BulkJobStatus,
   CoachEmailItem,
+  CoachOption,
   CohortRecord,
   EmailSyncOutcome,
   HITLRequest,
@@ -12,8 +13,10 @@ import type {
   Role,
   ScoreBreakdown,
   SnapshotRowsPage,
+  ThreadStateResponse,
   ThreadSummary,
   TrainerRecord,
+  UserDeletePreview,
 } from './types';
 
 export class ApiClientError extends Error {
@@ -287,6 +290,7 @@ export async function streamChatTurn(
   let hasConnectedOnce = false;
   let receivedDone = false;
   let authRetried = !retryAuth;
+  let lastSeq = 0;
 
   while (true) {
     if (params.signal?.aborted) {
@@ -311,6 +315,7 @@ export async function streamChatTurn(
         headers: {
           'Content-Type': 'application/json',
           'Idempotency-Key': params.idempotencyKey,
+          ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}),
           ...(usedToken ? { Authorization: `Bearer ${usedToken}` } : {}),
         },
         body: JSON.stringify({ thread_id: params.threadId, message: params.message }),
@@ -326,7 +331,7 @@ export async function streamChatTurn(
             ? 'reconnecting'
             : 'waking',
       );
-      if (hasConnectedOnce) {
+      if (hasConnectedOnce && lastSeq === 0) {
         onEvent('stream_reset', {});
       }
       await sleepWithAbort(
@@ -350,7 +355,7 @@ export async function streamChatTurn(
     const isRetryableHttp = res.status === 502 || res.status === 503 || res.status === 504;
     if (isRetryableHttp && Date.now() < deadline) {
       params.onStatus?.(hasConnectedOnce ? 'reconnecting' : 'waking');
-      if (hasConnectedOnce) {
+      if (hasConnectedOnce && lastSeq === 0) {
         onEvent('stream_reset', {});
       }
       await sleepWithAbort(
@@ -365,7 +370,7 @@ export async function streamChatTurn(
       const parsedErr = await parseError(res);
       if (parsedErr.code === 'request_in_progress') {
         params.onStatus?.('reconnecting');
-        if (hasConnectedOnce) {
+        if (hasConnectedOnce && lastSeq === 0) {
           onEvent('stream_reset', {});
         }
         await sleepWithAbort(
@@ -412,6 +417,11 @@ export async function streamChatTurn(
             }
             if (line.startsWith('event:')) {
               eventName = line.slice(6).trim();
+            } else if (line.startsWith('id:')) {
+              const parsedId = Number(line.slice(3).trim());
+              if (Number.isFinite(parsedId) && parsedId > lastSeq) {
+                lastSeq = parsedId;
+              }
             } else if (line.startsWith('data:')) {
               dataLines.push(line.slice(5).trim());
             }
@@ -419,6 +429,9 @@ export async function streamChatTurn(
           if (dataLines.length > 0) {
             try {
               const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+              if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
+                lastSeq = parsed.seq;
+              }
               if (eventName === 'started') {
                 params.onStatus?.('connected');
               }
@@ -440,7 +453,9 @@ export async function streamChatTurn(
       params.onStatus?.(
         typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'reconnecting',
       );
-      onEvent('stream_reset', {});
+      if (lastSeq === 0) {
+        onEvent('stream_reset', {});
+      }
       await sleepWithAbort(
         Math.min(backoffMs, Math.max(250, deadline - Date.now())),
         params.signal,
@@ -463,7 +478,9 @@ export async function streamChatTurn(
       );
     }
     params.onStatus?.('reconnecting');
-    onEvent('stream_reset', {});
+    if (lastSeq === 0) {
+      onEvent('stream_reset', {});
+    }
     await sleepWithAbort(Math.min(backoffMs, Math.max(250, deadline - Date.now())), params.signal);
     backoffMs = Math.min(backoffMs * 2, 6000);
   }
@@ -491,10 +508,12 @@ export async function fetchHistory(
   opts?: { beforeCursor?: string | null; limit?: number; signal?: AbortSignal },
 ): Promise<{
   thread_id: string;
+  thread_version?: number;
   messages: HistoryMessage[];
   next_cursor?: string | null;
   has_more?: boolean;
   pending_hitl?: HITLRequest | null;
+  active_bulk_jobs?: BulkJobStatus[];
 }> {
   const params = new URLSearchParams({ thread_id: threadId });
   if (opts?.limit) params.set('limit', String(opts.limit));
@@ -662,6 +681,8 @@ export async function createCohort(body: {
   end_date: string;
   location: string;
   vertical?: string;
+  coach_user_id?: number | null;
+  leave_unassigned?: boolean;
 }): Promise<{ cohort: CohortRecord }> {
   return apiFetch('/api/cohorts', { method: 'POST', body: JSON.stringify(body) });
 }
@@ -748,21 +769,71 @@ export async function fetchUsers(opts?: {
 export async function createUser(body: {
   name: string;
   email: string;
-  password: string;
+  password?: string;
   role: Role;
-}): Promise<{ user: AdminUserItem }> {
+}): Promise<{ user: AdminUserItem; invite_status?: string; invite_expires_at?: string | null }> {
   return apiFetch('/api/users', { method: 'POST', body: JSON.stringify(body) });
 }
 
 export async function updateUser(
   userId: number,
-  body: { name?: string; email?: string; role?: Role },
-): Promise<HitlOrResultResponse> {
+  body: {
+    name?: string;
+    email?: string;
+    role?: Role;
+    active?: boolean;
+    confirm_email_change?: boolean;
+  },
+): Promise<HitlOrResultResponse & { user?: AdminUserItem }> {
   return apiFetch(`/api/users/${userId}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 export async function deleteUser(userId: number): Promise<HitlOrResultResponse> {
   return apiFetch(`/api/users/${userId}`, { method: 'DELETE' });
+}
+
+export async function executeSafeDeleteUser(
+  userId: number,
+  body: {
+    confirm_email: string;
+    delete_chat_history: boolean;
+    cohort_reassignments: Record<string, number | null>;
+  },
+): Promise<{ deleted: boolean; user_id: number; email: string; summary: Record<string, number> }> {
+  return apiFetch(`/api/users/${userId}`, { method: 'DELETE', body: JSON.stringify(body) });
+}
+
+export async function fetchUserDeletePreview(userId: number): Promise<UserDeletePreview> {
+  return apiFetch(`/api/users/${encodeURIComponent(String(userId))}/delete-preview`);
+}
+
+export async function sendPasswordResetLink(userId: number): Promise<{
+  user_id: number;
+  email: string;
+  reset_link_sent: boolean;
+  sent_at: string;
+  expires_at: string;
+  message: string;
+}> {
+  return apiFetch(`/api/users/${userId}/password-reset`, { method: 'POST', body: '{}' });
+}
+
+export async function fetchCoaches(
+  query?: string,
+): Promise<{ count: number; coaches: CoachOption[] }> {
+  const qs = query?.trim() ? `?query=${encodeURIComponent(query.trim())}` : '';
+  return apiFetch(`/api/coaches${qs}`);
+}
+
+export async function fetchThreadState(
+  threadId: string,
+  afterSequence = 0,
+  signal?: AbortSignal,
+): Promise<ThreadStateResponse> {
+  return apiFetch(
+    `/api/agent/threads/${encodeURIComponent(threadId)}/state?after_sequence=${afterSequence}`,
+    { signal },
+  );
 }
 
 export async function resetUserPassword(

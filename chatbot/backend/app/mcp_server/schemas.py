@@ -69,6 +69,9 @@ class CreateCohortInput(BaseModel):
     end_date: date
     location: str = Field(min_length=1, max_length=100)
     vertical: str = Field(default="General", min_length=1, max_length=100)
+    coach_user_id: int | None = Field(default=None, gt=0)
+    leave_unassigned: bool = False
+    source: Literal["chat", "form"] = "chat"
 
     @model_validator(mode="after")
     def check_dates(self) -> CreateCohortInput:
@@ -253,11 +256,18 @@ class ListUsersInput(BaseModel):
     offset: int = Field(default=0, ge=0, le=1000)
 
 
+class ListCoachesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, max_length=120)
+    limit: int = Field(default=100, ge=1, le=200)
+    offset: int = Field(default=0, ge=0, le=5000)
+
+
 class CreateUserInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=100)
     email: str = Field(min_length=3, max_length=150)
-    password: str = Field(min_length=6, max_length=255)
+    password: str | None = Field(default=None, min_length=6, max_length=255)
     role: Literal["ADMIN", "COACH", "TRAINER"]
 
 
@@ -267,6 +277,8 @@ class UpdateUserInput(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     email: str | None = Field(default=None, min_length=3, max_length=150)
     role: Literal["ADMIN", "COACH", "TRAINER"] | None = None
+    active: bool | None = None
+    confirm_email_change: bool = False
 
 
 class DeleteUserInput(BaseModel):
@@ -277,7 +289,7 @@ class DeleteUserInput(BaseModel):
 class ResetUserPasswordInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     user_id: int = Field(gt=0)
-    new_password: str = Field(min_length=6, max_length=255)
+    new_password: str | None = Field(default=None, min_length=6, max_length=255)
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ from psycopg import errors as pg_errors
 
 from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
-from app.db import cohort_repo, trainer_repo
+from app.db import cohort_repo, trainer_repo, user_repo
 from app.db.transactions import savepoint
 from app.guardrail.policy import assert_cohort_read_access, assert_cohort_write_access
 from app.mcp_server.allocation_tools import tool_override_trainer
@@ -101,7 +101,7 @@ async def tool_get_cohort(
 
     assert_cohort_read_access(
         caller,
-        coach_user_id=int(row["coach_user_id"]),
+        coach_user_id=int(row["coach_user_id"]) if row.get("coach_user_id") is not None else None,
         assigned_trainer_id=int(row["assigned_trainer_id"]) if row.get("assigned_trainer_id") is not None else None,
     )
     serialized = serialize_row(row)
@@ -136,6 +136,57 @@ async def tool_create_cohort(
             ),
         )
 
+    # Section 12.1: Explicit Cohort Owner Choice — NEVER default to any Coach or Admin
+    target_coach_id: int | None
+    if caller.role == Role.COACH:
+        if args.coach_user_id is not None and args.coach_user_id != caller.user_id:
+            return ToolExecutionResult(
+                ok=False,
+                tool_name="create_cohort",
+                error=ToolErrorModel(
+                    code=ToolErrorCode.FORBIDDEN,
+                    message="Coaches can only create cohorts assigned to themselves.",
+                ),
+            )
+        target_coach_id = caller.user_id
+    else:
+        if args.leave_unassigned:
+            target_coach_id = None
+        elif args.coach_user_id is None:
+            coaches = await user_repo.list_active_coaches_with_counts(conn, limit=100)
+            return ToolExecutionResult(
+                ok=False,
+                tool_name="create_cohort",
+                error=ToolErrorModel(
+                    code=ToolErrorCode.VALIDATION_ERROR,
+                    message="Please choose a Coach owner or explicitly select 'Leave unassigned'.",
+                ),
+                data={"coaches": coaches},
+                cards=[{"type": "coach_selector", "coaches": coaches}],
+            )
+        else:
+            coach_row = await user_repo.get_user_by_id(conn, args.coach_user_id)
+            if coach_row is None or not coach_row.get("active", True):
+                return ToolExecutionResult(
+                    ok=False,
+                    tool_name="create_cohort",
+                    error=ToolErrorModel(
+                        code=ToolErrorCode.NOT_FOUND,
+                        message=f"Active Coach #{args.coach_user_id} not found.",
+                    ),
+                )
+            coach_roles = await user_repo.get_user_roles(conn, args.coach_user_id, str(coach_row["role"]))
+            if Role.COACH not in coach_roles:
+                return ToolExecutionResult(
+                    ok=False,
+                    tool_name="create_cohort",
+                    error=ToolErrorModel(
+                        code=ToolErrorCode.VALIDATION_ERROR,
+                        message=f"User #{args.coach_user_id} does not hold the COACH role.",
+                    ),
+                )
+            target_coach_id = args.coach_user_id
+
     try:
         async with savepoint(conn):
             inserted = await cohort_repo.insert_cohort(
@@ -149,7 +200,7 @@ async def tool_create_cohort(
                 end_date=args.end_date,
                 location=args.location,
                 vertical=args.vertical,
-                coach_user_id=caller.user_id,
+                coach_user_id=target_coach_id,
                 updated_by=caller.user_id,
             )
     except pg_errors.UniqueViolation:

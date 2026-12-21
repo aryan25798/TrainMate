@@ -43,6 +43,7 @@ TOOL_PERMISSIONS: dict[str, str] = {
     "set_trainer_availability": "trainer:availability",
     # User tools
     "list_users": "user:read",
+    "list_coaches": "coach:read",
     "create_user": "user:create",
     "update_user": "user:update",
     "delete_user": "user:delete",
@@ -101,6 +102,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "report:dashboard",
             "report:allocation",
             "utility:date",
+            "coach:read",
             "bulk:select",
             "bulk:propose",
             "bulk:read",
@@ -117,6 +119,7 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "report:dashboard",
             "report:allocation",
             "utility:date",
+            "coach:read",
             "bulk:select",
             "bulk:propose",
             "bulk:read",
@@ -170,24 +173,24 @@ def check_tool_role(caller: CallerContext, tool_name: str) -> PolicyDecision:
 
 def assert_cohort_read_access(
     caller: CallerContext,
-    coach_user_id: int,
+    coach_user_id: int | None,
     assigned_trainer_id: int | None,
 ) -> None:
     """Enforce cohort read ownership."""
     if caller.role == Role.ADMIN:
         return
-    if caller.role == Role.COACH and coach_user_id == caller.user_id:
+    if caller.role == Role.COACH and coach_user_id is not None and coach_user_id == caller.user_id:
         return
     if caller.role == Role.TRAINER and caller.trainer_id is not None and assigned_trainer_id == caller.trainer_id:
         return
     raise AuthorizationError("You do not have permission to view this cohort")
 
 
-def assert_cohort_write_access(caller: CallerContext, coach_user_id: int) -> None:
+def assert_cohort_write_access(caller: CallerContext, coach_user_id: int | None) -> None:
     """Enforce cohort write ownership (ADMIN all, COACH own only, TRAINER never)."""
     if caller.role == Role.ADMIN:
         return
-    if caller.role == Role.COACH and coach_user_id == caller.user_id:
+    if caller.role == Role.COACH and coach_user_id is not None and coach_user_id == caller.user_id:
         return
     raise AuthorizationError("You do not have permission to modify this cohort")
 
