@@ -60,12 +60,8 @@ def test_no_user_text_string_matching_or_hardcoded_refusals() -> None:
             for node in ast.walk(tree):
                 if isinstance(node, ast.Compare):
                     operands = [node.left, *node.comparators]
-                    has_user_var = any(
-                        isinstance(op, ast.Name) and op.id in USER_TEXT_NAMES for op in operands
-                    )
-                    has_str_const = any(
-                        isinstance(op, ast.Constant) and isinstance(op.value, str) for op in operands
-                    )
+                    has_user_var = any(isinstance(op, ast.Name) and op.id in USER_TEXT_NAMES for op in operands)
+                    has_str_const = any(isinstance(op, ast.Constant) and isinstance(op.value, str) for op in operands)
                     if (
                         has_user_var
                         and has_str_const

@@ -450,6 +450,20 @@ export default function ChatWorkspace() {
     if (!historyQuery.data || isLocalNewThread) return;
     if (historyQuery.data.thread_id && historyQuery.data.thread_id !== threadId) return;
     const mapped = mapHistoryMessages(threadId, historyQuery.data.messages);
+    const pending = historyQuery.data.pending_hitl;
+    if (
+      pending &&
+      !mapped.some((m) =>
+        m.cards?.some((c) => c.type === 'hitl_confirmation' && c.hitl?.hitl_id === pending.hitl_id),
+      )
+    ) {
+      mapped.push({
+        id: `hitl-pending-${pending.hitl_id}`,
+        role: 'assistant',
+        content: `Pending confirmation: ${pending.action_name}. Use the Confirm or Cancel button below.`,
+        cards: [{ type: 'hitl_confirmation', hitl: pending }],
+      });
+    }
     setMessages(mapped);
     setOldestCursor(historyQuery.data.next_cursor ?? null);
     setHasOlder(Boolean(historyQuery.data.has_more));

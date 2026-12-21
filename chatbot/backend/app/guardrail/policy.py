@@ -64,18 +64,18 @@ TOOL_PERMISSIONS: dict[str, str] = {
     # Utility tools
     "get_current_date": "utility:date",
     "calculate_date": "utility:date",
+    # Bulk engine tools
+    "select_records": "bulk:select",
+    "propose_bulk_change": "bulk:propose",
+    "get_bulk_job_status": "bulk:read",
 }
 
 # Email inbox sync is strictly Coach-only per Section 6.2
 COACH_ONLY_TOOLS: frozenset[str] = frozenset({"list_unprocessed_emails", "record_sync_outcome"})
-_COACH_ONLY_PERMISSIONS: frozenset[str] = frozenset(
-    {"email:list_unprocessed", "email:record_sync", "email:sync"}
-)
+_COACH_ONLY_PERMISSIONS: frozenset[str] = frozenset({"email:list_unprocessed", "email:record_sync", "email:sync"})
 
 # All permissions derived from TOOL_PERMISSIONS plus REST-only permissions
-ALL_PERMISSIONS: frozenset[str] = frozenset(TOOL_PERMISSIONS.values()) | frozenset(
-    {"email:sync"}
-)
+ALL_PERMISSIONS: frozenset[str] = frozenset(TOOL_PERMISSIONS.values()) | frozenset({"email:sync"})
 
 ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: ALL_PERMISSIONS - _COACH_ONLY_PERMISSIONS,
@@ -101,6 +101,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "report:dashboard",
             "report:allocation",
             "utility:date",
+            "bulk:select",
+            "bulk:propose",
+            "bulk:read",
         }
     ),
     Role.TRAINER: frozenset(
@@ -114,6 +117,9 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "report:dashboard",
             "report:allocation",
             "utility:date",
+            "bulk:select",
+            "bulk:propose",
+            "bulk:read",
         }
     ),
 }

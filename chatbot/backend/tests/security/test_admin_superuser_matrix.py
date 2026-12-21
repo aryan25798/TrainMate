@@ -39,9 +39,7 @@ def test_unified_permission_map_covers_every_registered_tool() -> None:
     missing = set(TOOL_REGISTRY.keys()) - set(TOOL_PERMISSIONS.keys())
     assert missing == set(), f"Tools missing from TOOL_PERMISSIONS: {missing}"
 
-    admin_allowed_tools = {
-        name for name, perm in TOOL_PERMISSIONS.items() if perm in ROLE_PERMISSIONS[Role.ADMIN]
-    }
+    admin_allowed_tools = {name for name, perm in TOOL_PERMISSIONS.items() if perm in ROLE_PERMISSIONS[Role.ADMIN]}
     expected_admin_tools = set(TOOL_REGISTRY.keys()) - COACH_ONLY_TOOLS
     assert admin_allowed_tools == expected_admin_tools
 
@@ -195,9 +193,7 @@ async def test_admin_cannot_delete_or_demote_self_or_last_admin(monkeypatch: pyt
     res_del_self = await user_tools.tool_delete_user(MagicMock(), admin, DeleteUserInput(user_id=6))
     assert res_del_self.ok is False
 
-    res_demote_self = await user_tools.tool_update_user(
-        MagicMock(), admin, UpdateUserInput(user_id=6, role="COACH")
-    )
+    res_demote_self = await user_tools.tool_update_user(MagicMock(), admin, UpdateUserInput(user_id=6, role="COACH"))
     assert res_demote_self.ok is False
 
     # Other admin when only 1 admin exists cannot be demoted
@@ -206,9 +202,7 @@ async def test_admin_cannot_delete_or_demote_self_or_last_admin(monkeypatch: pyt
         "get_user_by_id",
         AsyncMock(return_value={"user_id": 99, "email": "otheradmin@cognizant.com", "role": "ADMIN"}),
     )
-    res_demote_last = await user_tools.tool_update_user(
-        MagicMock(), admin, UpdateUserInput(user_id=99, role="COACH")
-    )
+    res_demote_last = await user_tools.tool_update_user(MagicMock(), admin, UpdateUserInput(user_id=99, role="COACH"))
     assert res_demote_last.ok is False
     assert res_demote_last.error is not None
     assert "last remaining Admin" in res_demote_last.error.message

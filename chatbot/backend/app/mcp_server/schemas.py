@@ -371,3 +371,43 @@ class CalculateDateInput(BaseModel):
     days: int = Field(default=0, ge=-36500, le=36500)
     months: int = Field(default=0, ge=-1200, le=1200)
     years: int = Field(default=0, ge=-100, le=100)
+
+
+class SelectRecordsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity: Literal["trainer", "cohort", "email"]
+    filters: dict[str, Any] = Field(default_factory=dict)
+    cursor: str | None = Field(default=None, max_length=128)
+    page_size: int = Field(default=20, ge=1, le=100)
+    thread_id: str | None = Field(default=None, max_length=128)
+
+
+class ProposeBulkChangeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity: Literal["trainer", "cohort", "email"]
+    operation: Literal[
+        "create_trainers",
+        "create_cohorts",
+        "update_trainers",
+        "update_cohorts",
+        "change_cohort_status",
+        "assign_trainer",
+        "extend_dates",
+        "soft_delete",
+        "hard_delete",
+        "restore",
+        "email_sync",
+    ]
+    snapshot_id: str | None = Field(default=None, max_length=64)
+    values: dict[str, Any] = Field(default_factory=dict)
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    batch_offset: int = Field(default=0, ge=0)
+    batch_limit: int | None = Field(default=None, ge=1, le=10000)
+    scope_confirmed: bool = False
+    reason: str = Field(default="", max_length=500)
+    result_set_id: str | None = Field(default=None, max_length=64)
+
+
+class GetBulkJobStatusInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    job_id: str = Field(min_length=8, max_length=64)

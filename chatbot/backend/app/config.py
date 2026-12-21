@@ -64,8 +64,14 @@ class Settings(BaseSettings):
     # Agents & HITL
     agent_max_turns: int = Field(default=12, ge=1, le=30)
     agent_max_tool_depth: int = Field(default=25, ge=1, le=40)
-    hitl_ttl_seconds: int = Field(default=900, ge=60, le=86400)
+    hitl_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
     checkpoint_keep_per_thread: int = Field(default=3, ge=1, le=20)
+
+    # Bulk Operations Engine
+    bulk_max_rows_admin: int = Field(default=10000, ge=1, le=50000)
+    bulk_max_rows_coach: int = Field(default=1000, ge=1, le=10000)
+    bulk_chunk_size: int = Field(default=500, ge=1, le=2000)
+    snapshot_ttl_seconds: int = Field(default=1800, ge=60, le=86400)
 
     # Email intake allowlist
     email_sender_allowlist: str = "aryan@gmail.com"

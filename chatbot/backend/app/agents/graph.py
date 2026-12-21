@@ -197,9 +197,7 @@ class AgentOrchestrator:
             )
             if result.cards:
                 collected_cards.extend(result.cards)
-            collected_outputs.append(
-                {"agent": "supervisor", "tool": tname, "result": result.model_dump(mode="json")}
-            )
+            collected_outputs.append({"agent": "supervisor", "tool": tname, "result": result.model_dump(mode="json")})
             if result.error and result.error.code == ToolErrorCode.CONFIRMATION_REQUIRED and result.data:
                 pending_hitl = result.data.get("hitl_request")
 

@@ -208,11 +208,13 @@ async def get_dashboard_summary(conn: AsyncConnection[dict[str, Any]], caller: C
     where_sql = sql.SQL("")
     params: list[Any] = []
     if caller.role == Role.COACH:
-        where_sql = sql.SQL("WHERE coach_user_id = %s")
+        where_sql = sql.SQL("WHERE deleted_at IS NULL AND coach_user_id = %s")
         params.append(caller.user_id)
     elif caller.role == Role.TRAINER:
-        where_sql = sql.SQL("WHERE assigned_trainer_id = %s")
+        where_sql = sql.SQL("WHERE deleted_at IS NULL AND assigned_trainer_id = %s")
         params.append(caller.trainer_id or -1)
+    else:
+        where_sql = sql.SQL("WHERE deleted_at IS NULL")
 
     stmt = sql.SQL(
         """
@@ -244,7 +246,7 @@ async def get_dashboard_summary(conn: AsyncConnection[dict[str, Any]], caller: C
                        COALESCE(SUM(current_workload), 0) AS current_workload,
                        COALESCE(SUM(max_workload), 0) AS max_workload
                 FROM public.trainer
-                WHERE trainer_id = %s
+                WHERE trainer_id = %s AND deleted_at IS NULL
                 """,
                 (caller.trainer_id or -1,),
             )
@@ -258,6 +260,7 @@ async def get_dashboard_summary(conn: AsyncConnection[dict[str, Any]], caller: C
                        COALESCE(SUM(current_workload), 0) AS total_current_workload,
                        COALESCE(SUM(max_workload), 0) AS total_max_workload
                 FROM public.trainer
+                WHERE deleted_at IS NULL
                 """
             )
         trainer_row = await cur.fetchone() or {}
@@ -274,11 +277,13 @@ async def get_allocation_summary(conn: AsyncConnection[dict[str, Any]], caller: 
     where_sql = sql.SQL("")
     params: list[Any] = []
     if caller.role == Role.COACH:
-        where_sql = sql.SQL("WHERE coach_user_id = %s")
+        where_sql = sql.SQL("WHERE deleted_at IS NULL AND coach_user_id = %s")
         params.append(caller.user_id)
     elif caller.role == Role.TRAINER:
-        where_sql = sql.SQL("WHERE assigned_trainer_id = %s")
+        where_sql = sql.SQL("WHERE deleted_at IS NULL AND assigned_trainer_id = %s")
         params.append(caller.trainer_id or -1)
+    else:
+        where_sql = sql.SQL("WHERE deleted_at IS NULL")
 
     stmt = sql.SQL(
         """

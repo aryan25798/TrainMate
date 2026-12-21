@@ -28,6 +28,7 @@ def requires_hitl(tool_name: str, args: dict[str, Any], current_state: dict[str,
         "set_trainer_availability",
         "update_trainers",
         "update_cohorts",
+        "propose_bulk_change",
     }:
         return True
     if tool_name == "change_cohort_status":
@@ -219,15 +220,34 @@ def build_hitl_proposal(
         trainer_id = args.get("trainer_id")
         name = info.get("trainer_name", f"Trainer #{trainer_id}")
         affected = list(info.get("affected_cohorts") or [])
-        parts = [f"Permanently delete trainer {name}."]
+        parts = [f"Soft-delete trainer {name} (restorable)."]
         if affected:
-            parts.append(f"Unassign {len(affected)} cohort(s) ({', '.join(affected)}) and notify their coaches.")
+            parts.append(f"Blocked while assigned to {len(affected)} open cohort(s) ({', '.join(affected)}).")
         return HITLProposal(
-            action_name="Delete Trainer",
+            action_name="Soft Delete Trainer",
             tool_name=tool_name,
             tool_args=dict(args),
             target_ids=[f"trainer:{trainer_id}"],
             consequence_summary=" ".join(parts),
+            preview_rows=[
+                {
+                    "target": f"{name} (#{trainer_id})",
+                    "field": "deleted_at",
+                    "old_value": "active",
+                    "new_value": "BLOCKED — has open cohorts" if affected else "soft-deleted (restorable)",
+                }
+            ],
+        )
+
+    if tool_name == "propose_bulk_change":
+        return HITLProposal(
+            action_name=str(info.get("action_name") or f"Bulk {args.get('operation', 'Change')}"),
+            tool_name=tool_name,
+            tool_args=dict(args),
+            target_ids=list(info.get("target_ids") or []),
+            consequence_summary=str(info.get("consequence_summary") or "Execute bulk operation."),
+            warnings=list(info.get("warnings") or []),
+            preview_rows=list(info.get("preview_rows") or []),
         )
 
     if tool_name == "delete_user":
@@ -252,9 +272,7 @@ def build_hitl_proposal(
             tool_args=dict(args),
             target_ids=[f"user:{uid}"],
             consequence_summary=f"Change role for {email} from {old_role} to {new_role}.",
-            preview_rows=[
-                {"target": str(email), "field": "role", "old_value": old_role, "new_value": new_role}
-            ],
+            preview_rows=[{"target": str(email), "field": "role", "old_value": old_role, "new_value": new_role}],
         )
 
     raise ValueError(f"Tool '{tool_name}' does not require HITL")

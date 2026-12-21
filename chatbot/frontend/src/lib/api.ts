@@ -2,6 +2,7 @@ import type {
   AdminUserItem,
   AuditLogItem,
   AuthSession,
+  BulkJobStatus,
   CoachEmailItem,
   CohortRecord,
   EmailSyncOutcome,
@@ -10,6 +11,7 @@ import type {
   NotificationItem,
   Role,
   ScoreBreakdown,
+  SnapshotRowsPage,
   ThreadSummary,
   TrainerRecord,
 } from './types';
@@ -492,6 +494,7 @@ export async function fetchHistory(
   messages: HistoryMessage[];
   next_cursor?: string | null;
   has_more?: boolean;
+  pending_hitl?: HITLRequest | null;
 }> {
   const params = new URLSearchParams({ thread_id: threadId });
   if (opts?.limit) params.set('limit', String(opts.limit));
@@ -508,6 +511,7 @@ export async function fetchThreads(opts?: {
   threads: ThreadSummary[];
   next_cursor?: string | null;
   has_more?: boolean;
+  pending_hitl?: HITLRequest | null;
 }> {
   const params = new URLSearchParams();
   params.set('limit', String(opts?.limit ?? 20));
@@ -527,6 +531,7 @@ export async function fetchNotifications(
   notifications: NotificationItem[];
   next_cursor?: string | null;
   has_more?: boolean;
+  pending_hitl?: HITLRequest | null;
 }> {
   const params = new URLSearchParams({
     unread_only: unreadOnly ? 'true' : 'false',
@@ -553,6 +558,7 @@ export async function fetchCoachInbox(opts?: {
   emails: CoachEmailItem[];
   next_cursor?: string | null;
   has_more?: boolean;
+  pending_hitl?: HITLRequest | null;
 }> {
   const params = new URLSearchParams({ limit: String(opts?.limit ?? 20) });
   if (opts?.cursor) params.set('cursor', opts.cursor);
@@ -799,4 +805,18 @@ export async function fetchAuditLogs(opts?: {
   if (opts?.before_id) params.set('before_id', String(opts.before_id));
   params.set('limit', String(opts?.limit ?? 30));
   return apiFetch(`/api/audit?${params.toString()}`, { signal: opts?.signal });
+}
+
+export async function fetchSnapshotRows(
+  snapshotId: string,
+  limit = 50,
+  offset = 0,
+): Promise<SnapshotRowsPage> {
+  return apiFetch(
+    `/api/agent/snapshots/${encodeURIComponent(snapshotId)}/rows?limit=${limit}&offset=${offset}`,
+  );
+}
+
+export async function fetchBulkJobStatus(jobId: string): Promise<BulkJobStatus> {
+  return apiFetch(`/api/agent/bulk-jobs/${encodeURIComponent(jobId)}`);
 }

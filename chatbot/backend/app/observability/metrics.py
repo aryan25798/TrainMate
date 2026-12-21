@@ -107,6 +107,21 @@ SCOPE_ALERT_ACTIVE = Gauge(
     "1 when a scope quality alert threshold is breached, 0 otherwise",
     ["alert_type"],
 )
+BULK_REQUESTS_TOTAL = Counter(
+    "tm_chatbot_bulk_requests_total",
+    "Bulk operation proposals and executions by operation and status",
+    ["operation", "status"],
+)
+WRONG_TARGET_BLOCKED_TOTAL = Counter(
+    "tm_chatbot_wrong_target_blocked_total",
+    "Confirmation cards blocked because proposed target mismatched last explicit referent",
+    ["entity"],
+)
+BULK_CARD_BUILD_SECONDS = Histogram(
+    "tm_chatbot_bulk_card_build_seconds",
+    "Latency to build a bulk confirmation card",
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
+)
 
 
 def render_metrics() -> tuple[bytes, str]:

@@ -36,6 +36,7 @@ _ROLE_BY_ACCESS: dict[str, str] = {
     "write": "chatbot_write",
     "auth": "chatbot_auth",
     "service": "chatbot_service",
+    "hard_delete": "chatbot_hard_delete",
 }
 
 
@@ -56,7 +57,7 @@ async def rls_transaction(
     caller: CallerContext | None,
     *,
     set_chatbot_role: bool = True,
-    access: Literal["read", "write", "auth", "service"] = "service",
+    access: Literal["read", "write", "auth", "service", "hard_delete"] = "service",
 ) -> AsyncIterator[AsyncConnection[dict[str, Any]]]:
     """Open a single transaction, bind SET LOCAL RLS session settings, and commit/rollback cleanly.
 

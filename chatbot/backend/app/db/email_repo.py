@@ -141,7 +141,8 @@ async def check_duplicate_cohort(
 
         if cohort_code:
             await cur.execute(
-                "SELECT cohort_id, cohort_code FROM public.cohort WHERE LOWER(cohort_code) = LOWER(%s)",
+                "SELECT cohort_id, cohort_code FROM public.cohort "
+                "WHERE LOWER(cohort_code) = LOWER(%s) AND deleted_at IS NULL",
                 (cohort_code.strip(),),
             )
             by_code = await cur.fetchone()

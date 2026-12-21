@@ -46,7 +46,8 @@ async def get_user_roles(conn: AsyncConnection[Any], user_id: int, primary_role:
 async def get_trainer_id_for_user(conn: AsyncConnection[Any], user_id: int) -> int | None:
     async with conn.cursor() as cur:
         await cur.execute(
-            "SELECT trainer_id FROM public.trainer WHERE user_id = %s ORDER BY trainer_id ASC LIMIT 1",
+            "SELECT trainer_id FROM public.trainer "
+            "WHERE user_id = %s AND deleted_at IS NULL ORDER BY trainer_id ASC LIMIT 1",
             (user_id,),
         )
         row = await cur.fetchone()
@@ -180,7 +181,7 @@ async def list_users_paginated(
         SELECT u.user_id, u.name, u.email, u.role, u.created_date, u.updated_date, u.updated_by, u.version,
                t.trainer_id
         FROM public.users u
-        LEFT JOIN public.trainer t ON t.user_id = u.user_id
+        LEFT JOIN public.trainer t ON t.user_id = u.user_id AND t.deleted_at IS NULL
         {where_clause}
         ORDER BY u.user_id ASC
         LIMIT %s OFFSET %s

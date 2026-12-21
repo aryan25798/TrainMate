@@ -23,12 +23,17 @@ async def check_trainer_workload_reconciliation(conn: AsyncConnection[Any]) -> l
             SELECT t.trainer_id,
                    u.name AS trainer_name,
                    t.current_workload,
-                   COUNT(c.cohort_id) FILTER (WHERE c.status NOT IN ('CANCELLED')) AS actual_assigned_cohorts
+                   COUNT(c.cohort_id) FILTER (
+                       WHERE c.deleted_at IS NULL AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+                   ) AS actual_assigned_cohorts
             FROM public.trainer t
             JOIN public.users u ON u.user_id = t.user_id
             LEFT JOIN public.cohort c ON c.assigned_trainer_id = t.trainer_id
+            WHERE t.deleted_at IS NULL
             GROUP BY t.trainer_id, u.name, t.current_workload
-            HAVING t.current_workload <> COUNT(c.cohort_id) FILTER (WHERE c.status NOT IN ('CANCELLED'))
+            HAVING t.current_workload <> COUNT(c.cohort_id) FILTER (
+                WHERE c.deleted_at IS NULL AND c.status NOT IN ('COMPLETED', 'CANCELLED')
+            )
             ORDER BY t.trainer_id ASC
             """
         )

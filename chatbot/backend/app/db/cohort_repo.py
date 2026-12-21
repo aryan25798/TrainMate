@@ -1,4 +1,4 @@
-"""Cohort repository with pessimistic locking and optimistic version checks."""
+"""Cohort repository with soft-delete, stable PK ordering, keyset pagination, and lock ordering."""
 
 from __future__ import annotations
 
@@ -10,19 +10,25 @@ from psycopg import AsyncConnection, sql
 from app.auth.models import CallerContext, Role
 
 
-async def search_cohorts(
-    conn: AsyncConnection[dict[str, Any]],
+def _build_cohort_filters(
     caller: CallerContext,
     *,
     query: str | None = None,
     status: str | None = None,
     service_line: str | None = None,
-    limit: int = 20,
-    offset: int = 0,
-) -> list[dict[str, Any]]:
-    """Search cohorts scoped by caller role (defense-in-depth alongside RLS)."""
-    clauses: list[sql.SQL] = []
+    skill_contains: str | None = None,
+    ids: list[int] | None = None,
+    has_trainer: bool | None = None,
+    include_deleted: bool = False,
+    only_deleted: bool = False,
+) -> tuple[list[sql.Composable], list[Any]]:
+    clauses: list[sql.Composable] = []
     params: list[Any] = []
+
+    if only_deleted:
+        clauses.append(sql.SQL("c.deleted_at IS NOT NULL"))
+    elif not include_deleted:
+        clauses.append(sql.SQL("c.deleted_at IS NULL"))
 
     if caller.role == Role.COACH:
         clauses.append(sql.SQL("c.coach_user_id = %s"))
@@ -31,33 +37,117 @@ async def search_cohorts(
         clauses.append(sql.SQL("c.assigned_trainer_id = %s"))
         params.append(caller.trainer_id or -1)
 
+    if ids:
+        clauses.append(sql.SQL("c.cohort_id = ANY(%s)"))
+        params.append([int(i) for i in ids])
     if query:
         like = f"%{query.strip()}%"
         clauses.append(
             sql.SQL("(c.cohort_code ILIKE %s OR c.required_skill ILIKE %s OR c.location ILIKE %s OR c.stream ILIKE %s)")
         )
         params.extend([like, like, like, like])
+    if skill_contains:
+        clauses.append(sql.SQL("c.required_skill ILIKE %s"))
+        params.append(f"%{skill_contains.strip()}%")
     if status:
         clauses.append(sql.SQL("c.status = %s"))
         params.append(status.strip().upper())
     if service_line:
         clauses.append(sql.SQL("LOWER(c.service_line) = LOWER(%s)"))
         params.append(service_line.strip())
+    if has_trainer is True:
+        clauses.append(sql.SQL("c.assigned_trainer_id IS NOT NULL"))
+    elif has_trainer is False:
+        clauses.append(sql.SQL("c.assigned_trainer_id IS NULL"))
+
+    return clauses, params
+
+
+async def count_cohorts_filtered(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    **filters: Any,
+) -> int:
+    clauses, params = _build_cohort_filters(caller, **filters)
+    where_sql = sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("")
+    stmt = sql.SQL("SELECT COUNT(*)::int AS cnt FROM public.cohort c {where_clause}").format(where_clause=where_sql)
+    async with conn.cursor() as cur:
+        await cur.execute(stmt, params)
+        row = await cur.fetchone()
+        return int(row["cnt"]) if row else 0
+
+
+async def select_cohort_meta_filtered(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    *,
+    max_rows: int = 50000,
+    **filters: Any,
+) -> list[dict[str, Any]]:
+    clauses, params = _build_cohort_filters(caller, **filters)
+    where_sql = sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("")
+    params.append(max_rows)
+    stmt = sql.SQL(
+        """
+        SELECT c.cohort_id, c.version, c.deleted_at
+        FROM public.cohort c
+        {where_clause}
+        ORDER BY c.cohort_id ASC
+        LIMIT %s
+        """
+    ).format(where_clause=where_sql)
+    async with conn.cursor() as cur:
+        await cur.execute(stmt, params)
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def search_cohorts(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    *,
+    query: str | None = None,
+    status: str | None = None,
+    service_line: str | None = None,
+    skill_contains: str | None = None,
+    ids: list[int] | None = None,
+    has_trainer: bool | None = None,
+    include_deleted: bool = False,
+    only_deleted: bool = False,
+    after_id: int | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Search cohorts scoped by caller role with stable cohort_id ASC ordering."""
+    clauses, params = _build_cohort_filters(
+        caller,
+        query=query,
+        status=status,
+        service_line=service_line,
+        skill_contains=skill_contains,
+        ids=ids,
+        has_trainer=has_trainer,
+        include_deleted=include_deleted,
+        only_deleted=only_deleted,
+    )
+    if after_id is not None:
+        clauses.append(sql.SQL("c.cohort_id > %s"))
+        params.append(int(after_id))
 
     where_sql = sql.SQL("WHERE ") + sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("")
-    params.extend([limit, offset])
+    params.extend([limit, offset if after_id is None else 0])
 
     stmt = sql.SQL(
         """
         SELECT c.*,
                cu.name AS coach_name, cu.email AS coach_email,
-               tu.name AS assigned_trainer_name, tu.email AS assigned_trainer_email
+               tu.name AS assigned_trainer_name, tu.email AS assigned_trainer_email,
+               (t.deleted_at IS NOT NULL) AS assigned_trainer_deleted
         FROM public.cohort c
         JOIN public.users cu ON cu.user_id = c.coach_user_id
         LEFT JOIN public.trainer t ON t.trainer_id = c.assigned_trainer_id
         LEFT JOIN public.users tu ON tu.user_id = t.user_id
         {where_clause}
-        ORDER BY c.created_date DESC, c.cohort_id DESC
+        ORDER BY c.cohort_id ASC
         LIMIT %s OFFSET %s
         """
     ).format(where_clause=where_sql)
@@ -71,34 +161,72 @@ async def get_cohort_by_id(
     cohort_id: int,
     *,
     for_update: bool = False,
+    include_deleted: bool = False,
 ) -> dict[str, Any] | None:
     lock_clause = sql.SQL("FOR UPDATE OF c") if for_update else sql.SQL("")
+    del_clause = sql.SQL("") if include_deleted else sql.SQL("AND c.deleted_at IS NULL")
     stmt = sql.SQL(
         """
         SELECT c.*,
                cu.name AS coach_name, cu.email AS coach_email,
                tu.name AS assigned_trainer_name, tu.email AS assigned_trainer_email,
-               t.current_workload AS trainer_current_workload
+               t.current_workload AS trainer_current_workload,
+               (t.deleted_at IS NOT NULL) AS assigned_trainer_deleted
         FROM public.cohort c
         JOIN public.users cu ON cu.user_id = c.coach_user_id
         LEFT JOIN public.trainer t ON t.trainer_id = c.assigned_trainer_id
         LEFT JOIN public.users tu ON tu.user_id = t.user_id
         WHERE c.cohort_id = %s
+        {del_clause}
         {lock_clause}
         """
-    ).format(lock_clause=lock_clause)
+    ).format(del_clause=del_clause, lock_clause=lock_clause)
     async with conn.cursor() as cur:
         await cur.execute(stmt, (cohort_id,))
         row = await cur.fetchone()
         return dict(row) if row else None
 
 
-async def get_cohort_by_code(conn: AsyncConnection[Any], cohort_code: str) -> dict[str, Any] | None:
+async def lock_cohorts_ordered(
+    conn: AsyncConnection[Any],
+    cohort_ids: list[int],
+    *,
+    include_deleted: bool = False,
+    skip_locked: bool = False,
+) -> dict[int, dict[str, Any]]:
+    unique_ids = sorted({int(cid) for cid in cohort_ids if cid is not None})
+    if not unique_ids:
+        return {}
+    del_clause = sql.SQL("") if include_deleted else sql.SQL("AND c.deleted_at IS NULL")
+    lock_clause = sql.SQL("FOR UPDATE OF c SKIP LOCKED") if skip_locked else sql.SQL("FOR UPDATE OF c")
+    stmt = sql.SQL(
+        """
+        SELECT c.*
+        FROM public.cohort c
+        WHERE c.cohort_id = ANY(%s)
+        {del_clause}
+        ORDER BY c.cohort_id ASC
+        {lock_clause}
+        """
+    ).format(del_clause=del_clause, lock_clause=lock_clause)
     async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT * FROM public.cohort WHERE LOWER(cohort_code) = LOWER(%s) LIMIT 1",
-            (cohort_code.strip(),),
-        )
+        await cur.execute(stmt, (unique_ids,))
+        rows = await cur.fetchall()
+    return {int(r["cohort_id"]): dict(r) for r in rows}
+
+
+async def get_cohort_by_code(
+    conn: AsyncConnection[Any],
+    cohort_code: str,
+    *,
+    include_deleted: bool = False,
+) -> dict[str, Any] | None:
+    del_clause = sql.SQL("") if include_deleted else sql.SQL("AND deleted_at IS NULL")
+    stmt = sql.SQL("SELECT * FROM public.cohort WHERE LOWER(cohort_code) = LOWER(%s) {del_clause} LIMIT 1").format(
+        del_clause=del_clause
+    )
+    async with conn.cursor() as cur:
+        await cur.execute(stmt, (cohort_code.strip(),))
         return await cur.fetchone()
 
 
@@ -114,6 +242,7 @@ async def count_completed_cohorts_before(
             SELECT COUNT(*) AS cnt
             FROM public.cohort
             WHERE assigned_trainer_id = %s
+              AND deleted_at IS NULL
               AND end_date < %s
             """,
             (trainer_id, start_date),
@@ -135,6 +264,7 @@ async def count_completed_cohorts_for_trainers_before(
             SELECT assigned_trainer_id, COUNT(*) AS cnt
             FROM public.cohort
             WHERE assigned_trainer_id = ANY(%s)
+              AND deleted_at IS NULL
               AND end_date < %s
             GROUP BY assigned_trainer_id
             """,
@@ -219,7 +349,7 @@ async def update_cohort_fields(
                 updated_date = NOW(),
                 updated_by = %s,
                 version = version + 1
-            WHERE cohort_id = %s AND version = %s
+            WHERE cohort_id = %s AND version = %s AND deleted_at IS NULL
             RETURNING *
             """,
             (
@@ -263,7 +393,7 @@ async def update_cohort_allocation(
                 updated_date = NOW(),
                 updated_by = %s,
                 version = version + 1
-            WHERE cohort_id = %s
+            WHERE cohort_id = %s AND deleted_at IS NULL
             RETURNING *
             """,
             (
@@ -290,7 +420,7 @@ async def update_cohort_status_only(
     explanation: str | None = None,
 ) -> dict[str, Any] | None:
     if clear_trainer:
-        sql = """
+        stmt = """
             UPDATE public.cohort
             SET assigned_trainer_id = NULL,
                 allocation_score = NULL,
@@ -299,28 +429,75 @@ async def update_cohort_status_only(
                 updated_date = NOW(),
                 updated_by = %s,
                 version = version + 1
-            WHERE cohort_id = %s AND version = %s
+            WHERE cohort_id = %s AND version = %s AND deleted_at IS NULL
             RETURNING *
         """
         params: tuple[Any, ...] = (explanation, status, updated_by, cohort_id, expected_version)
     else:
-        sql = """
+        stmt = """
             UPDATE public.cohort
             SET status = %s,
                 updated_date = NOW(),
                 updated_by = %s,
                 version = version + 1
-            WHERE cohort_id = %s AND version = %s
+            WHERE cohort_id = %s AND version = %s AND deleted_at IS NULL
             RETURNING *
         """
         params = (status, updated_by, cohort_id, expected_version)
 
     async with conn.cursor() as cur:
-        await cur.execute(sql, params)
+        await cur.execute(stmt, params)
         return await cur.fetchone()
 
 
+async def soft_delete_cohort_row(
+    conn: AsyncConnection[Any],
+    cohort_id: int,
+    *,
+    updated_by: int,
+) -> dict[str, Any] | None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE public.cohort
+            SET deleted_at = NOW(),
+                updated_date = NOW(),
+                updated_by = %s,
+                version = version + 1
+            WHERE cohort_id = %s AND deleted_at IS NULL
+            RETURNING *
+            """,
+            (updated_by, cohort_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
+async def restore_cohort_row(
+    conn: AsyncConnection[Any],
+    cohort_id: int,
+    *,
+    updated_by: int,
+) -> dict[str, Any] | None:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE public.cohort
+            SET deleted_at = NULL,
+                updated_date = NOW(),
+                updated_by = %s,
+                version = version + 1
+            WHERE cohort_id = %s AND deleted_at IS NOT NULL
+            RETURNING *
+            """,
+            (updated_by, cohort_id),
+        )
+        row = await cur.fetchone()
+        return dict(row) if row else None
+
+
 async def delete_cohort_row(conn: AsyncConnection[Any], cohort_id: int) -> bool:
+    """Physical hard delete (requires chatbot_hard_delete role)."""
     async with conn.cursor() as cur:
         await cur.execute("DELETE FROM public.cohort WHERE cohort_id = %s RETURNING cohort_id", (cohort_id,))
         row = await cur.fetchone()

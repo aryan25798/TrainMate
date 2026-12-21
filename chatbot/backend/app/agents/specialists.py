@@ -34,6 +34,9 @@ AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "override_trainer",
         "get_current_date",
         "calculate_date",
+        "select_records",
+        "propose_bulk_change",
+        "get_bulk_job_status",
     ),
     "trainer_capacity": (
         "search_trainers",
@@ -46,6 +49,9 @@ AGENT_TOOL_GROUPS: dict[str, tuple[str, ...]] = {
         "set_trainer_availability",
         "get_current_date",
         "calculate_date",
+        "select_records",
+        "propose_bulk_change",
+        "get_bulk_job_status",
     ),
     "email_intake": (
         "list_unprocessed_emails",

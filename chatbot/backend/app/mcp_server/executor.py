@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -9,17 +10,25 @@ from pydantic import ValidationError
 
 from app.allocation.scorer import calculate_breakdown, evaluate_trainer
 from app.auth.models import CallerContext
+from app.bulk.engine import BulkValidationError, build_bulk_proposal
 from app.config import Settings
-from app.db import audit_repo, cohort_repo, hitl_repo, notification_repo, trainer_repo, user_repo
+from app.db import audit_repo, cohort_repo, hitl_repo, notification_repo, snapshot_repo, trainer_repo, user_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction, run_with_transient_retry
 from app.guardrail.hitl import build_hitl_proposal, requires_hitl
 from app.guardrail.policy import AuthorizationError, assert_cohort_write_access, check_tool_role
+from app.guardrail.target_guard import check_single_target_matches_context
 from app.mcp_server.registry import TOOL_REGISTRY
 from app.mcp_server.schemas import ToolErrorCode, ToolErrorModel, ToolExecutionResult
 from app.mcp_server.tx_helpers import row_to_cohort_input, row_to_trainer_input
 from app.observability.logging import get_logger
-from app.observability.metrics import AUTH_DENIALS_TOTAL, TOOL_CALLS_TOTAL
+from app.observability.metrics import (
+    AUTH_DENIALS_TOTAL,
+    BULK_CARD_BUILD_SECONDS,
+    BULK_REQUESTS_TOTAL,
+    TOOL_CALLS_TOTAL,
+    WRONG_TARGET_BLOCKED_TOTAL,
+)
 from app.observability.tracing import traced_span
 
 logger = get_logger(__name__)
@@ -75,6 +84,8 @@ class ToolExecutor:
             )
 
         # 2. Strict Pydantic validation (rejects extra caller spoofing args)
+        if tool_name == "select_records" and not raw_args.get("thread_id") and thread_id:
+            raw_args = {**raw_args, "thread_id": thread_id}
         try:
             validated = spec.input_model.model_validate(raw_args)
         except ValidationError as exc:
@@ -374,9 +385,57 @@ class ToolExecutor:
                         tool_name=tool_name,
                         error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{tid} not found"),
                     )
+                matched, mismatch_msg = await check_single_target_matches_context(
+                    conn,
+                    thread_id=thread_id,
+                    user_id=caller.user_id,
+                    entity="trainer",
+                    proposed_id=tid,
+                    proposed_name=str(tr["name"]),
+                )
+                if not matched:
+                    WRONG_TARGET_BLOCKED_TOTAL.labels(entity="trainer").inc()
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(
+                            code=ToolErrorCode.CONFLICT,
+                            message=mismatch_msg or "Target mismatch with recent conversation referent",
+                        ),
+                    )
                 cohorts = await cohort_repo.search_cohorts(conn, caller, limit=50, offset=0)
                 affected = [str(c["cohort_code"]) for c in cohorts if c.get("assigned_trainer_id") == tid]
                 context_details = {"trainer_name": tr["name"], "affected_cohorts": affected}
+            elif tool_name == "propose_bulk_change":
+                t_card = time.perf_counter()
+                try:
+                    bulk_info = await build_bulk_proposal(conn, caller, self._settings, validated_dict)
+                except BulkValidationError as bexc:
+                    BULK_REQUESTS_TOTAL.labels(
+                        operation=str(validated_dict.get("operation", "unknown")),
+                        status=bexc.code.lower(),
+                    ).inc()
+                    err_map = {
+                        "FORBIDDEN": ToolErrorCode.FORBIDDEN,
+                        "NOT_FOUND": ToolErrorCode.NOT_FOUND,
+                        "CONFLICT": ToolErrorCode.CONFLICT,
+                        "STALE_SNAPSHOT": ToolErrorCode.CONFLICT,
+                    }
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(
+                            code=err_map.get(bexc.code, ToolErrorCode.VALIDATION_ERROR),
+                            message=bexc.message,
+                            details=bexc.details,
+                        ),
+                    )
+                BULK_CARD_BUILD_SECONDS.observe(time.perf_counter() - t_card)
+                BULK_REQUESTS_TOTAL.labels(
+                    operation=str(validated_dict.get("operation", "unknown")),
+                    status="proposed",
+                ).inc()
+                context_details = bulk_info
             elif tool_name in {"delete_user", "update_user"}:
                 uid = int(validated_dict["user_id"])
                 u = await user_repo.get_user_by_id(conn, uid)
@@ -389,6 +448,12 @@ class ToolExecutor:
                 context_details = {"email": u["email"], "old_role": u["role"]}
 
             proposal = build_hitl_proposal(tool_name, validated_dict, context_details)
+            payload_hash = str(
+                context_details.get("payload_hash") or snapshot_repo.compute_payload_hash(proposal.tool_args)
+            )
+            snapshot_id_val = str(context_details["snapshot_id"]) if context_details.get("snapshot_id") else None
+            total_count_val = context_details.get("total_count")
+            filter_summary_val = context_details.get("filter_summary")
             expires_at = datetime.now(UTC) + timedelta(seconds=self._settings.hitl_ttl_seconds)
             hitl_row = await hitl_repo.create_hitl_request(
                 conn,
@@ -401,6 +466,12 @@ class ToolExecutor:
                 target_ids=proposal.target_ids,
                 consequence_summary=proposal.consequence_summary,
                 expires_at=expires_at,
+                payload_hash=payload_hash,
+                snapshot_id=snapshot_id_val,
+                preview_rows=proposal.preview_rows,
+                warnings=proposal.warnings,
+                total_count=int(total_count_val) if total_count_val is not None else None,
+                filter_summary=str(filter_summary_val) if filter_summary_val is not None else None,
             )
             await audit_repo.append_audit_log(
                 conn,
@@ -410,31 +481,40 @@ class ToolExecutor:
                 tool_name=tool_name,
                 args=validated_dict,
                 result_status="PENDING",
-                result_summary={"hitl_id": str(hitl_row["hitl_id"]), "consequence": proposal.consequence_summary},
+                result_summary={
+                    "hitl_id": str(hitl_row["hitl_id"]),
+                    "payload_hash": payload_hash,
+                    "snapshot_id": snapshot_id_val,
+                    "total_count": total_count_val,
+                    "consequence": proposal.consequence_summary,
+                },
                 thread_id=thread_id,
                 idempotency_key=idempotency_key,
                 request_id=request_id,
             )
 
-        hitl_payload = {
-            "hitl_id": str(hitl_row["hitl_id"]),
+        hitl_card_source: dict[str, Any] = {
             "thread_id": thread_id,
             "action_name": proposal.action_name,
             "tool_name": proposal.tool_name,
+            "tool_args": proposal.tool_args,
             "target_ids": proposal.target_ids,
             "consequence_summary": proposal.consequence_summary,
             "warnings": proposal.warnings,
             "preview_rows": proposal.preview_rows,
             "status": "PENDING",
-            "expires_at": expires_at.isoformat(),
-            "destructive": tool_name in {
-                "delete_cohort",
-                "delete_cohorts",
-                "delete_trainer",
-                "delete_user",
-                "change_cohort_status",
-            },
+            "expires_at": expires_at,
+            "payload_hash": payload_hash,
+            "snapshot_id": snapshot_id_val,
+            "total_count": int(total_count_val) if total_count_val is not None else None,
+            "filter_summary": str(filter_summary_val) if filter_summary_val is not None else None,
+            **hitl_row,
         }
+        hitl_payload = hitl_repo.serialize_hitl_card(hitl_card_source)
+        if context_details.get("blocked_count") is not None:
+            hitl_payload["blocked_count"] = context_details["blocked_count"]
+        if context_details.get("batch_info"):
+            hitl_payload["batch_info"] = context_details["batch_info"]
         return ToolExecutionResult(
             ok=False,
             tool_name=tool_name,

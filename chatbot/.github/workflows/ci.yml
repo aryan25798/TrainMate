@@ -44,7 +44,13 @@ jobs:
             backend/trainmate-backend/src/main/resources/db/migration/postgresql/V4__add_optimistic_locking_and_persisted_scores.sql \
             chatbot/backend/migrations/001_chatbot_schema.sql \
             chatbot/backend/migrations/002_langgraph_checkpoints.sql \
-            chatbot/backend/migrations/003_roles_and_rls.sql; do
+            chatbot/backend/migrations/003_roles_and_rls.sql \
+            chatbot/backend/migrations/004_optional_notify_triggers.sql \
+            chatbot/backend/migrations/005_pagination_indexes.sql \
+            chatbot/backend/migrations/006_least_privilege_roles_and_admin_rls.sql \
+            chatbot/backend/migrations/007_chat_history_perf_and_indexes.sql \
+            chatbot/backend/migrations/008_revoke_public_exec_rls_auto_enable.sql \
+            chatbot/backend/migrations/009_bulk_engine_soft_delete_and_referents.sql; do
             psql -h 127.0.0.1 -U postgres -d trainmate_test -v ON_ERROR_STOP=1 -f "$f"
           done
           DATABASE_DIRECT_URL="postgresql://postgres:ci_password@127.0.0.1:5432/trainmate_test" \

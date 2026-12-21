@@ -20,9 +20,7 @@ logger = get_logger(__name__)
 ROUTING_TOOLS: list[LLMToolDefinition] = [
     LLMToolDefinition(
         name="route_to_cohort_allocation",
-        description=(
-            "Route to Cohort & Allocation specialist for complex multi-step cohort or allocation workflows."
-        ),
+        description=("Route to Cohort & Allocation specialist for complex multi-step cohort or allocation workflows."),
         parameters_schema={
             "type": "object",
             "properties": {
@@ -34,9 +32,7 @@ ROUTING_TOOLS: list[LLMToolDefinition] = [
     ),
     LLMToolDefinition(
         name="route_to_trainer_capacity",
-        description=(
-            "Route to Trainer & Capacity specialist for complex multi-step trainer updates."
-        ),
+        description=("Route to Trainer & Capacity specialist for complex multi-step trainer updates."),
         parameters_schema={
             "type": "object",
             "properties": {
@@ -48,9 +44,7 @@ ROUTING_TOOLS: list[LLMToolDefinition] = [
     ),
     LLMToolDefinition(
         name="route_to_email_intake",
-        description=(
-            "Route to Email Sync & Intake specialist for unprocessed emails or simulated Admin emails."
-        ),
+        description=("Route to Email Sync & Intake specialist for unprocessed emails or simulated Admin emails."),
         parameters_schema={
             "type": "object",
             "properties": {
@@ -62,9 +56,7 @@ ROUTING_TOOLS: list[LLMToolDefinition] = [
     ),
     LLMToolDefinition(
         name="route_to_mailbox_reporting",
-        description=(
-            "Route to Mailbox & Reporting specialist for notifications, summaries, users, or audit logs."
-        ),
+        description=("Route to Mailbox & Reporting specialist for notifications, summaries, users, or audit logs."),
         parameters_schema={
             "type": "object",
             "properties": {
@@ -113,6 +105,12 @@ REPLY_TO_USER_TOOL = LLMToolDefinition(
                 "description": (
                     "One short sentence explaining why no operational tool call was needed "
                     "(logged for monitoring only, e.g., greeting, clarification, scope decline, final answer)."
+                ),
+            },
+            "expects_confirmation_card": {
+                "type": "boolean",
+                "description": (
+                    "Set true ONLY if this reply claims a confirmation card is ready for the user to approve."
                 ),
             },
         },
@@ -313,7 +311,12 @@ async def run_supervisor(
                             }
                         },
                     )
-                return {"next_agent": "finish", "turn_count": turn_count, "final_response": reply}
+                return {
+                    "next_agent": "finish",
+                    "turn_count": turn_count,
+                    "final_response": reply,
+                    "expects_confirmation_card": bool(call.arguments.get("expects_confirmation_card", False)),
+                }
             return {
                 "next_agent": target,
                 "routing_reason": str(call.arguments.get("task") or ""),

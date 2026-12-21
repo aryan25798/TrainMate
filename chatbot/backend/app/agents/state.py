@@ -25,3 +25,4 @@ class AgentState(TypedDict, total=False):
     max_tool_depth: int
     final_response: str
     error_message: str | None
+    expects_confirmation_card: bool

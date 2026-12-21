@@ -11,7 +11,7 @@ from psycopg import errors as pg_errors
 from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
 from app.auth.passwords import hash_password
-from app.db import cohort_repo, notification_repo, trainer_repo, user_repo
+from app.db import cohort_repo, snapshot_repo, trainer_repo, user_repo
 from app.db.transactions import savepoint
 from app.guardrail.policy import assert_cohort_read_access, assert_trainer_read_access
 from app.mcp_server.schemas import (
@@ -44,12 +44,29 @@ async def tool_search_trainers(
         limit=args.limit,
         offset=args.offset,
     )
+    total_count = await trainer_repo.count_trainers_filtered(
+        conn,
+        caller,
+        query=args.query,
+        skill=args.skill,
+        only_available=args.only_available,
+    )
     items = [serialize_row(r) for r in rows]
+    next_cursor = str(items[-1]["trainer_id"]) if items and (args.offset + len(items)) < total_count else None
+    dq = await snapshot_repo.compute_trainer_data_quality(conn) if caller.role == Role.ADMIN else {}
     cards = [{"type": "trainer_list", "trainers": items}] if items else []
     return ToolExecutionResult(
         ok=True,
         tool_name="search_trainers",
-        data={"count": len(items), "trainers": items},
+        data={
+            "count": len(items),
+            "returned_count": len(items),
+            "total_count": total_count,
+            "next_cursor": next_cursor,
+            "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+            "data_quality": dq,
+            "trainers": items,
+        },
         cards=cards,
     )
 
@@ -222,11 +239,28 @@ async def tool_list_trainers(
         limit=args.limit,
         offset=args.offset,
     )
+    total_count = await trainer_repo.count_trainers_filtered(
+        conn,
+        caller,
+        query=args.query,
+        skill=args.skill,
+        only_available=args.only_available,
+    )
     items = [serialize_row(r) for r in rows]
+    next_cursor = str(items[-1]["trainer_id"]) if items and (args.offset + len(items)) < total_count else None
+    dq = await snapshot_repo.compute_trainer_data_quality(conn) if caller.role == Role.ADMIN else {}
     return ToolExecutionResult(
         ok=True,
         tool_name="list_trainers",
-        data={"count": len(items), "trainers": items},
+        data={
+            "count": len(items),
+            "returned_count": len(items),
+            "total_count": total_count,
+            "next_cursor": next_cursor,
+            "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+            "data_quality": dq,
+            "trainers": items,
+        },
         cards=[{"type": "trainer_list", "trainers": items}] if items else [],
     )
 
@@ -314,8 +348,7 @@ async def tool_update_trainers(
                 error=ToolErrorModel(
                     code=ToolErrorCode.VALIDATION_ERROR,
                     message=(
-                        f"Trainer #{entry.trainer_id} ({cur['name']}): "
-                        "available_till cannot be before available_from"
+                        f"Trainer #{entry.trainer_id} ({cur['name']}): available_till cannot be before available_from"
                     ),
                 ),
             )
@@ -376,23 +409,30 @@ async def tool_delete_trainer(
             tool_name="delete_trainer",
             error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{args.trainer_id} not found"),
         )
-    affected_cohorts = await trainer_repo.unassign_trainer_cohorts(conn, args.trainer_id, updated_by=caller.user_id)
-    for ch in affected_cohorts:
-        await notification_repo.create_notification(
-            conn,
-            cohort_id=int(ch["cohort_id"]),
-            receiver_user_id=int(ch["coach_user_id"]),
-            notification_type="TRAINER_REMOVED",
-            message=f"Trainer {locked['name']} was removed; cohort {ch['cohort_code']} is now UNASSIGNED.",
+    open_cnt = await trainer_repo.count_trainer_open_cohorts(conn, args.trainer_id)
+    if open_cnt > 0:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_trainer",
+            error=ToolErrorModel(
+                code=ToolErrorCode.CONFLICT,
+                message=(
+                    f"Cannot soft-delete trainer {locked['name']} (#{args.trainer_id}): "
+                    f"assigned to {open_cnt} open cohort(s). Reassign or close them first."
+                ),
+            ),
         )
-    deleted = await trainer_repo.delete_trainer_row(conn, args.trainer_id)
+    soft_deleted = await trainer_repo.soft_delete_trainer_row(conn, args.trainer_id, updated_by=caller.user_id)
     return ToolExecutionResult(
-        ok=deleted,
+        ok=soft_deleted is not None,
         tool_name="delete_trainer",
         data={
-            "deleted": deleted,
+            "deleted": soft_deleted is not None,
+            "soft_deleted": soft_deleted is not None,
             "trainer_id": args.trainer_id,
             "trainer_name": locked["name"],
-            "unassigned_cohorts": [c["cohort_code"] for c in affected_cohorts],
+            "deleted_at": soft_deleted["deleted_at"].isoformat()
+            if soft_deleted and soft_deleted.get("deleted_at")
+            else None,
         },
     )

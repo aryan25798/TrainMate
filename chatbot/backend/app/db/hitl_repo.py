@@ -1,4 +1,4 @@
-"""HITL confirmation request repository."""
+"""HITL confirmation request repository with payload hash, snapshot, and reload hydration."""
 
 from __future__ import annotations
 
@@ -21,15 +21,29 @@ async def create_hitl_request(
     target_ids: list[str],
     consequence_summary: str,
     expires_at: datetime,
+    payload_hash: str | None = None,
+    snapshot_id: str | None = None,
+    preview_rows: list[dict[str, Any]] | None = None,
+    warnings: list[str] | None = None,
+    total_count: int | None = None,
+    filter_summary: str | None = None,
+    bulk_job_id: str | None = None,
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
         await cur.execute(
             """
             INSERT INTO chatbot.hitl_request (
                 thread_id, user_id, actor_role, action_name, tool_name,
-                tool_args, target_ids, consequence_summary, status, expires_at
+                tool_args, target_ids, consequence_summary, status, expires_at,
+                payload_hash, snapshot_id, preview_rows, warnings,
+                total_count, filter_summary, bulk_job_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'PENDING', %s)
+            VALUES (
+                %s, %s, %s, %s, %s,
+                %s, %s, %s, 'PENDING', %s,
+                %s, %s::uuid, %s, %s,
+                %s, %s, %s::uuid
+            )
             RETURNING *
             """,
             (
@@ -42,6 +56,13 @@ async def create_hitl_request(
                 Jsonb(target_ids),
                 consequence_summary,
                 expires_at,
+                payload_hash,
+                snapshot_id,
+                Jsonb(preview_rows or []),
+                Jsonb(warnings or []),
+                total_count,
+                filter_summary,
+                bulk_job_id,
             ),
         )
         row = await cur.fetchone()
@@ -55,7 +76,8 @@ async def get_hitl_for_update(conn: AsyncConnection[Any], hitl_id: str) -> dict[
             "SELECT * FROM chatbot.hitl_request WHERE hitl_id = %s::uuid FOR UPDATE",
             (hitl_id,),
         )
-        return await cur.fetchone()
+        row = await cur.fetchone()
+        return dict(row) if row else None
 
 
 async def update_hitl_decision(
@@ -64,6 +86,7 @@ async def update_hitl_decision(
     *,
     status: str,
     decision_result: dict[str, Any],
+    bulk_job_id: str | None = None,
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
         await cur.execute(
@@ -71,11 +94,12 @@ async def update_hitl_decision(
             UPDATE chatbot.hitl_request
             SET status = %s,
                 decision_result = %s,
+                bulk_job_id = COALESCE(%s::uuid, bulk_job_id),
                 decided_at = COALESCE(decided_at, NOW())
             WHERE hitl_id = %s::uuid
             RETURNING *
             """,
-            (status, Jsonb(decision_result), hitl_id),
+            (status, Jsonb(decision_result), bulk_job_id, hitl_id),
         )
         row = await cur.fetchone()
         assert row is not None
@@ -105,3 +129,90 @@ async def get_pending_hitl_for_thread(
         )
         row = await cur.fetchone()
         return dict(row) if row else None
+
+
+async def list_pending_hitls_for_thread(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+) -> list[dict[str, Any]]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT *
+            FROM chatbot.hitl_request
+            WHERE thread_id = %s
+              AND user_id = %s
+              AND status = 'PENDING'
+              AND expires_at > NOW()
+            ORDER BY created_at DESC
+            """,
+            (thread_id, user_id),
+        )
+        return [dict(r) for r in await cur.fetchall()]
+
+
+async def get_hitls_by_ids(
+    conn: AsyncConnection[Any],
+    hitl_ids: list[str],
+    *,
+    user_id: int,
+) -> dict[str, dict[str, Any]]:
+    unique_ids = sorted({h for h in hitl_ids if h})
+    if not unique_ids:
+        return {}
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT *
+            FROM chatbot.hitl_request
+            WHERE hitl_id = ANY(%s::uuid[])
+              AND user_id = %s
+            """,
+            (unique_ids, user_id),
+        )
+        return {str(r["hitl_id"]): dict(r) for r in await cur.fetchall()}
+
+
+def serialize_hitl_card(row: dict[str, Any]) -> dict[str, Any]:
+    """Build the frontend HITLRequest card payload directly from a stored DB row."""
+    tool_name = str(row.get("tool_name") or "")
+    raw_args = row.get("tool_args")
+    tool_args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    expires_at = row.get("expires_at")
+    decided_at = row.get("decided_at")
+    snapshot_id = str(row["snapshot_id"]) if row.get("snapshot_id") else None
+    destructive = tool_name in {
+        "delete_cohort",
+        "delete_cohorts",
+        "delete_trainer",
+        "delete_user",
+        "change_cohort_status",
+    } or (tool_name == "propose_bulk_change" and str(tool_args.get("operation", "")) in {"soft_delete", "hard_delete"})
+    expires_str = (
+        expires_at.isoformat() if expires_at is not None and hasattr(expires_at, "isoformat") else str(expires_at or "")
+    )
+    decided_str = decided_at.isoformat() if decided_at is not None and hasattr(decided_at, "isoformat") else None
+    payload: dict[str, Any] = {
+        "hitl_id": str(row.get("hitl_id") or ""),
+        "thread_id": str(row.get("thread_id") or ""),
+        "action_name": str(row.get("action_name") or tool_name),
+        "tool_name": tool_name,
+        "target_ids": list(row.get("target_ids") or []),
+        "consequence_summary": str(row.get("consequence_summary") or ""),
+        "warnings": list(row.get("warnings") or []),
+        "preview_rows": list(row.get("preview_rows") or []),
+        "status": str(row.get("status") or "PENDING"),
+        "expires_at": expires_str,
+        "destructive": destructive,
+        "decided_at": decided_str,
+        "payload_hash": row.get("payload_hash"),
+        "snapshot_id": snapshot_id,
+        "total_count": row.get("total_count"),
+        "filter_summary": row.get("filter_summary"),
+        "bulk_job_id": str(row["bulk_job_id"]) if row.get("bulk_job_id") else None,
+    }
+    if snapshot_id:
+        payload["view_all_url"] = f"/api/agent/snapshots/{snapshot_id}/rows"
+    return payload

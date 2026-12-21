@@ -129,6 +129,39 @@ export interface HITLRequest {
   expires_at: string;
   destructive?: boolean;
   decided_at?: string | null;
+  payload_hash?: string | null;
+  snapshot_id?: string | null;
+  total_count?: number | null;
+  filter_summary?: string | null;
+  bulk_job_id?: string | null;
+  view_all_url?: string | null;
+  blocked_count?: number | null;
+  batch_info?: string | null;
+}
+
+export interface BulkJobStatus {
+  job_id: string;
+  entity: string;
+  operation: string;
+  status: string;
+  total_rows: number;
+  processed_rows: number;
+  succeeded_rows: number;
+  failed_rows: number;
+  skipped_rows: number;
+  last_committed_chunk: number;
+  failed_items: Array<{ entity_id?: number | null; row_index: number; reason?: string | null }>;
+}
+
+export interface SnapshotRowsPage {
+  snapshot_id: string;
+  entity: string;
+  filter_summary: string;
+  total_count: number;
+  offset: number;
+  limit: number;
+  rows: Array<Record<string, unknown>>;
+  has_more: boolean;
 }
 
 export interface AdminUserItem {

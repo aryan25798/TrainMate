@@ -28,19 +28,13 @@ def _admin() -> CallerContext:
 
 @pytest.mark.asyncio
 async def test_calculate_date_month_end_precision() -> None:
-    r1 = await tool_calculate_date(
-        MagicMock(), _admin(), CalculateDateInput(base_date=date(2026, 12, 31), months=8)
-    )
+    r1 = await tool_calculate_date(MagicMock(), _admin(), CalculateDateInput(base_date=date(2026, 12, 31), months=8))
     assert r1.data is not None and r1.data["result_date"] == "2027-08-31"
 
-    r2 = await tool_calculate_date(
-        MagicMock(), _admin(), CalculateDateInput(base_date=date(2027, 6, 16), months=8)
-    )
+    r2 = await tool_calculate_date(MagicMock(), _admin(), CalculateDateInput(base_date=date(2027, 6, 16), months=8))
     assert r2.data is not None and r2.data["result_date"] == "2028-02-16"
 
-    r3 = await tool_calculate_date(
-        MagicMock(), _admin(), CalculateDateInput(base_date=date(2026, 1, 31), months=1)
-    )
+    r3 = await tool_calculate_date(MagicMock(), _admin(), CalculateDateInput(base_date=date(2026, 1, 31), months=1))
     assert r3.data is not None and r3.data["result_date"] == "2026-02-28"
 
 

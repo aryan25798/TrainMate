@@ -20,13 +20,16 @@ from app.agents.run_manager import ActiveChatRun, ChatRunManager
 from app.api.dependencies import get_current_caller, get_db_manager, require_roles
 from app.api.errors import ApiError
 from app.auth.models import CallerContext, Role
+from app.bulk.engine import BulkJobEngine, BulkValidationError
 from app.config import Settings, get_settings
-from app.db import audit_repo, conversation_repo, hitl_repo, idempotency_repo
+from app.db import audit_repo, bulk_repo, conversation_repo, hitl_repo, idempotency_repo, snapshot_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction
+from app.guardrail.output_guard import enforce_output_contract
 from app.mcp_server.client import MCPToolClient
+from app.mcp_server.schemas import ToolErrorCode, ToolErrorModel, ToolExecutionResult
 from app.observability.logging import ctx_thread_id, get_logger
-from app.observability.metrics import HITL_DECISIONS_TOTAL
+from app.observability.metrics import BULK_REQUESTS_TOTAL, HITL_DECISIONS_TOTAL
 from app.observability.perf import RequestPerfTracker, ctx_perf
 
 logger = get_logger(__name__)
@@ -247,15 +250,51 @@ async def chat_stream(
             content=payload.message,
         )
 
-    existing_pending_hitl: dict[str, Any] | None = (
-        {
-            "hitl_id": str(pending_hitl_row["hitl_id"]),
-            "action_name": pending_hitl_row.get("action_name"),
-            "consequence_summary": pending_hitl_row.get("consequence_summary"),
+    # Section 5: If a confirmation card is pending on this thread, refuse typed text approval
+    # with ZERO LLM call and NO text-matching rules — simply re-show the stored pending card.
+    if pending_hitl_row is not None:
+        fixed_reply = "Use the Confirm button on the card above."
+        pending_card_payload = hitl_repo.serialize_hitl_card(pending_hitl_row)
+        pending_cards = [{"type": "hitl_confirmation", "hitl": pending_card_payload}]
+        done_pending: dict[str, Any] = {
+            "thread_id": thread_id,
+            "content": fixed_reply,
+            "tool_events": [],
+            "cards": pending_cards,
+            "pending_hitl": pending_card_payload,
         }
-        if pending_hitl_row
-        else None
-    )
+        recorded_pending = [
+            {"event": "started", "data": {"thread_id": thread_id, "request_id": req_id}},
+            {"event": "token", "data": {"delta": fixed_reply}},
+            {"event": "done", "data": done_pending},
+        ]
+        async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+            await conversation_repo.append_message(
+                conn,
+                thread_id=thread_id,
+                user_id=caller.user_id,
+                role="assistant",
+                content=fixed_reply,
+                cards=pending_cards,
+                hitl_id=str(pending_hitl_row["hitl_id"]),
+            )
+            await idempotency_repo.complete_idempotency_key(
+                conn,
+                user_id=caller.user_id,
+                endpoint="/api/agent/chat",
+                key=idem_key,
+                status_code=200,
+                stored_response={"events": recorded_pending},
+            )
+
+        async def _pending_card_stream() -> AsyncIterator[str]:
+            for ev in recorded_pending:
+                ev_data = ev["data"]
+                yield _format_sse(str(ev["event"]), ev_data if isinstance(ev_data, dict) else {})
+
+        return StreamingResponse(_pending_card_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+    existing_pending_hitl: dict[str, Any] | None = None
     history = [{"role": r["role"], "content": r["content"]} for r in history_rows]
     orchestrator = _get_orchestrator(request)
 
@@ -339,7 +378,25 @@ async def chat_stream(
                 return
 
             reply_text = str(final_state.get("final_response") or "")
-            if final_state.get("error_message"):
+            pending_hitl = final_state.get("pending_hitl")
+            specialist_outputs = list(final_state.get("specialist_outputs") or [])
+            expects_card = bool(final_state.get("expects_confirmation_card", False))
+            reply_text, contract_err = enforce_output_contract(
+                reply_text=reply_text,
+                pending_hitl=pending_hitl,
+                specialist_outputs=specialist_outputs,
+                expects_confirmation_card=expects_card,
+            )
+            if contract_err:
+                run.emit(
+                    "error",
+                    {
+                        "code": contract_err,
+                        "message": reply_text,
+                        "request_id": req_id,
+                    },
+                )
+            elif final_state.get("error_message"):
                 run.emit(
                     "error",
                     {
@@ -352,7 +409,6 @@ async def chat_stream(
             async for chunk in chunk_text_for_sse(reply_text):
                 run.emit("token", {"delta": chunk})
 
-            pending_hitl = final_state.get("pending_hitl")
             hitl_id = (
                 str(pending_hitl["hitl_id"]) if isinstance(pending_hitl, dict) and pending_hitl.get("hitl_id") else None
             )
@@ -528,23 +584,74 @@ async def confirm_hitl(
         )
         tool_to_run = str(hitl["tool_name"])
         tool_args = dict(hitl.get("tool_args") or {})
+        hitl_snapshot = dict(hitl)
 
     assert tool_to_run is not None
-    mcp_client = _get_mcp_client(request)
-    exec_result = await mcp_client.call_tool(
-        caller=caller,
-        tool_name=tool_to_run,
-        arguments=tool_args,
-        thread_id=payload.thread_id,
-        request_id=req_id,
-        hitl_approved=True,
-    )
+    bulk_job_id: str | None = None
+    if tool_to_run == "propose_bulk_change":
+        engine = BulkJobEngine(db, settings)
+        try:
+            job_result = await engine.execute_from_hitl(
+                caller=caller,
+                hitl_row=hitl_snapshot,
+                args=tool_args,
+                request_id=req_id,
+            )
+            bulk_job_id = str(job_result["job_id"])
+            stored = dict(job_result.get("stored_summary") or {})
+            ok_flag = str(job_result.get("status")) in {"COMPLETED", "PARTIAL_FAILURE"}
+            BULK_REQUESTS_TOTAL.labels(
+                operation=str(tool_args.get("operation", "unknown")),
+                status=str(job_result.get("status", "unknown")).lower(),
+            ).inc()
+            exec_result = ToolExecutionResult(
+                ok=ok_flag,
+                tool_name=tool_to_run,
+                data={
+                    "bulk_job": {
+                        "job_id": bulk_job_id,
+                        "status": job_result.get("status"),
+                        "total_rows": job_result.get("total_rows"),
+                        "processed_rows": job_result.get("processed_rows"),
+                        "succeeded_rows": job_result.get("succeeded_rows"),
+                        "failed_rows": job_result.get("failed_rows"),
+                        "skipped_rows": job_result.get("skipped_rows"),
+                        "failed_items": stored.get("failed_items", []),
+                    }
+                },
+            )
+        except BulkValidationError as bexc:
+            exec_result = ToolExecutionResult(
+                ok=False,
+                tool_name=tool_to_run,
+                error=ToolErrorModel(
+                    code=ToolErrorCode.CONFLICT
+                    if bexc.code in {"STALE_SNAPSHOT", "CONFLICT"}
+                    else ToolErrorCode.VALIDATION_ERROR,
+                    message=bexc.message,
+                    details=bexc.details,
+                ),
+            )
+    else:
+        mcp_client = _get_mcp_client(request)
+        exec_result = await mcp_client.call_tool(
+            caller=caller,
+            tool_name=tool_to_run,
+            arguments=tool_args,
+            thread_id=payload.thread_id,
+            request_id=req_id,
+            hitl_approved=True,
+        )
     final_status = "EXECUTED" if exec_result.ok else "FAILED"
     decision_payload = exec_result.model_dump(mode="json")
 
     async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
         await hitl_repo.update_hitl_decision(
-            conn, payload.hitl_id, status=final_status, decision_result=decision_payload
+            conn,
+            payload.hitl_id,
+            status=final_status,
+            decision_result=decision_payload,
+            bulk_job_id=bulk_job_id,
         )
         summary_msg = _format_post_commit_summary(action_name, exec_result)
         await conversation_repo.append_message(
@@ -562,6 +669,7 @@ async def confirm_hitl(
         "hitl_id": payload.hitl_id,
         "thread_id": payload.thread_id,
         "status": final_status,
+        "bulk_job_id": bulk_job_id,
         "idempotent_replay": False,
         "confirmation_message": summary_msg,
         "result": decision_payload,
@@ -583,10 +691,16 @@ def _format_post_commit_summary(action_name: str, exec_result: Any) -> str:
         return f"Confirmed and executed: {action_name}. Stored cohorts: {', '.join(parts)}."
     if isinstance(data.get("cohort"), dict):
         c = data["cohort"]
+        return f"Confirmed and executed: {action_name}. Cohort {c.get('cohort_code')} is now {c.get('status')}" + (
+            f" (trainer: {c.get('assigned_trainer_name')})." if c.get("assigned_trainer_name") else "."
+        )
+    if isinstance(data.get("bulk_job"), dict):
+        bj = data["bulk_job"]
+        failed_cnt = int(bj.get("failed_rows") or 0)
+        skipped_cnt = int(bj.get("skipped_rows") or 0)
         return (
-            f"Confirmed and executed: {action_name}. "
-            f"Cohort {c.get('cohort_code')} is now {c.get('status')}"
-            + (f" (trainer: {c.get('assigned_trainer_name')})." if c.get("assigned_trainer_name") else ".")
+            f"Bulk job {bj.get('status')}: {bj.get('succeeded_rows', 0)}/{bj.get('total_rows', 0)} succeeded, "
+            f"{failed_cnt} failed, {skipped_cnt} skipped (job_id: {bj.get('job_id')})."
         )
     if isinstance(data.get("trainer"), dict):
         t = data["trainer"]
@@ -646,4 +760,119 @@ async def get_history(
         items, next_cursor, has_more = await conversation_repo.list_messages_paginated(
             conn, thread_id=thread_id, user_id=caller.user_id, limit=limit, before_cursor=before_cursor
         )
-    return {"thread_id": thread_id, "messages": items, "next_cursor": next_cursor, "has_more": has_more}
+        # Hydrate live HITL card states from DB so pending cards survive page reloads
+        hitl_ids = [str(m["hitl_id"]) for m in items if m.get("hitl_id")]
+        hitl_map = await hitl_repo.get_hitls_by_ids(conn, hitl_ids, user_id=caller.user_id)
+        for m in items:
+            cards = m.get("cards") or []
+            if isinstance(cards, list) and m.get("hitl_id") and str(m["hitl_id"]) in hitl_map:
+                fresh_card = hitl_repo.serialize_hitl_card(hitl_map[str(m["hitl_id"])])
+                updated_cards = []
+                replaced = False
+                for c in cards:
+                    if isinstance(c, dict) and c.get("type") == "hitl_confirmation":
+                        updated_cards.append({"type": "hitl_confirmation", "hitl": fresh_card})
+                        replaced = True
+                    else:
+                        updated_cards.append(c)
+                if not replaced:
+                    updated_cards.append({"type": "hitl_confirmation", "hitl": fresh_card})
+                m["cards"] = updated_cards
+        pending_row = await hitl_repo.get_pending_hitl_for_thread(conn, thread_id=thread_id, user_id=caller.user_id)
+        pending_hitl = hitl_repo.serialize_hitl_card(pending_row) if pending_row else None
+    return {
+        "thread_id": thread_id,
+        "messages": items,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+        "pending_hitl": pending_hitl,
+    }
+
+
+@router.get("/snapshots/{snapshot_id}/rows")
+async def get_snapshot_rows(
+    snapshot_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+    db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    assert db.app_pool is not None
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+    ) as conn:
+        snap = await snapshot_repo.get_snapshot(conn, snapshot_id)
+        if snap is None:
+            raise ApiError(404, "not_found", "Snapshot not found")
+        if caller.role != Role.ADMIN and int(snap["user_id"]) != caller.user_id:
+            raise ApiError(403, "forbidden", "Snapshot belongs to another user")
+        return await snapshot_repo.get_snapshot_rows_page(conn, caller, snap, limit=limit, offset=offset)
+
+
+@router.get("/bulk-jobs/{job_id}")
+async def get_bulk_job(
+    job_id: str,
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+    db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    assert db.app_pool is not None
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+    ) as conn:
+        job = await bulk_repo.get_bulk_job(conn, job_id)
+        if job is None:
+            raise ApiError(404, "not_found", "Bulk job not found")
+        if caller.role != Role.ADMIN and int(job["user_id"]) != caller.user_id:
+            raise ApiError(403, "forbidden", "Bulk job belongs to another user")
+        failed = await bulk_repo.list_job_items(conn, job_id=job_id, status="FAILED", limit=100)
+    return {
+        "job_id": str(job["job_id"]),
+        "entity": job["entity"],
+        "operation": job["operation"],
+        "status": job["status"],
+        "total_rows": job["total_rows"],
+        "processed_rows": job["processed_rows"],
+        "succeeded_rows": job["succeeded_rows"],
+        "failed_rows": job["failed_rows"],
+        "skipped_rows": job["skipped_rows"],
+        "last_committed_chunk": job["last_committed_chunk"],
+        "stored_summary": job.get("stored_summary") or {},
+        "failed_items": [
+            {"entity_id": it.get("entity_id"), "row_index": it.get("row_index"), "reason": it.get("error_reason")}
+            for it in failed
+        ],
+    }
+
+
+@router.post("/bulk-jobs/{job_id}/resume")
+async def resume_bulk_job(
+    job_id: str,
+    request: Request,
+    caller: CallerContext = Depends(require_roles(Role.ADMIN, Role.COACH)),  # noqa: B008
+    db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    assert db.app_pool is not None
+    req_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+    ) as conn:
+        job = await bulk_repo.get_bulk_job(conn, job_id)
+        if job is None:
+            raise ApiError(404, "not_found", "Bulk job not found")
+        if caller.role != Role.ADMIN and int(job["user_id"]) != caller.user_id:
+            raise ApiError(403, "forbidden", "Bulk job belongs to another user")
+    engine = BulkJobEngine(db, settings)
+    done = await engine.run_job(caller=caller, job_id=job_id, request_id=req_id)
+    return {
+        "job_id": str(done["job_id"]),
+        "status": done["status"],
+        "total_rows": done["total_rows"],
+        "processed_rows": done["processed_rows"],
+        "succeeded_rows": done["succeeded_rows"],
+        "failed_rows": done["failed_rows"],
+        "skipped_rows": done["skipped_rows"],
+        "stored_summary": done.get("stored_summary") or {},
+    }

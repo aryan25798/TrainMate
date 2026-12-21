@@ -137,6 +137,7 @@ async def test_sse_stream_resilience_headers_and_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify SSE headers, initial started event, and error+done emission on agent crash."""
+
     @asynccontextmanager
     async def _fake_tx(pool: Any, caller: Any, **kwargs: Any) -> Any:
         yield _FakeConn()
@@ -270,6 +271,7 @@ async def test_50_parallel_new_chats_and_history_isolation(
     admin_tok, _ = create_access_token(admin_caller, test_settings)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
         async def _send_one(idx: int) -> int:
             r = await client.post(
                 "/api/agent/chat",
@@ -323,6 +325,7 @@ async def test_20_concurrent_users_chat_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """20 concurrent chat requests complete with 0 errors and low p95 overhead."""
+
     @asynccontextmanager
     async def _fake_tx(pool: Any, caller: Any, **kwargs: Any) -> Any:
         yield _FakeConn()
@@ -353,6 +356,7 @@ async def test_20_concurrent_users_chat_load(
     latencies: list[float] = []
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+
         async def _req(i: int) -> None:
             t0 = time.perf_counter()
             r = await client.post(

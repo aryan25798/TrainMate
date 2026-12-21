@@ -9,7 +9,7 @@ from psycopg import errors as pg_errors
 
 from app.allocation.scorer import evaluate_trainer
 from app.auth.models import CallerContext, Role
-from app.db import cohort_repo, notification_repo, trainer_repo
+from app.db import cohort_repo, trainer_repo
 from app.db.transactions import savepoint
 from app.guardrail.policy import assert_cohort_read_access, assert_cohort_write_access
 from app.mcp_server.allocation_tools import tool_override_trainer
@@ -53,12 +53,28 @@ async def tool_search_cohorts(
         limit=args.limit,
         offset=args.offset,
     )
+    total_count = await cohort_repo.count_cohorts_filtered(
+        conn,
+        caller,
+        query=args.query,
+        status=args.status,
+        service_line=args.service_line,
+    )
     items = [serialize_row(r) for r in rows]
+    next_cursor = str(items[-1]["cohort_id"]) if items and (args.offset + len(items)) < total_count else None
+    soft_del_refs = sum(1 for r in items if r.get("assigned_trainer_deleted"))
     cards = [{"type": "cohort_list", "cohorts": items}] if items else []
     return ToolExecutionResult(
         ok=True,
         tool_name="search_cohorts",
-        data={"count": len(items), "cohorts": items},
+        data={
+            "count": len(items),
+            "returned_count": len(items),
+            "total_count": total_count,
+            "next_cursor": next_cursor,
+            "cohorts_referencing_soft_deleted_trainers": soft_del_refs,
+            "cohorts": items,
+        },
         cards=cards,
     )
 
@@ -418,22 +434,22 @@ async def tool_delete_cohort(
         )
 
     assigned_tid = locked.get("assigned_trainer_id")
-    if assigned_tid is not None:
-        locked_t = await trainer_repo.get_trainer_by_id(conn, int(assigned_tid), for_update=True)
-        if locked_t is not None:
-            await trainer_repo.adjust_trainer_workload(conn, int(assigned_tid), -1, caller.user_id)
+    soft_deleted = await cohort_repo.soft_delete_cohort_row(conn, args.cohort_id, updated_by=caller.user_id)
+    if assigned_tid is not None and soft_deleted is not None:
+        await trainer_repo.recompute_trainer_workloads(conn, [int(assigned_tid)], caller.user_id)
 
-    deleted_notifs = await notification_repo.delete_notifications_by_cohort(conn, args.cohort_id)
-    deleted = await cohort_repo.delete_cohort_row(conn, args.cohort_id)
     return ToolExecutionResult(
-        ok=deleted,
+        ok=soft_deleted is not None,
         tool_name="delete_cohort",
         data={
-            "deleted": deleted,
+            "deleted": soft_deleted is not None,
+            "soft_deleted": soft_deleted is not None,
             "cohort_id": args.cohort_id,
             "cohort_code": locked["cohort_code"],
             "released_trainer_id": assigned_tid,
-            "deleted_notifications": deleted_notifs,
+            "deleted_at": soft_deleted["deleted_at"].isoformat()
+            if soft_deleted and soft_deleted.get("deleted_at")
+            else None,
         },
     )
 

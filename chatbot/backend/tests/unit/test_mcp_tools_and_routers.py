@@ -175,6 +175,13 @@ async def test_cohort_allocation_trainer_email_notification_tools(
     monkeypatch.setattr("app.db.trainer_repo.adjust_trainer_workload", _adj_workload)
     monkeypatch.setattr("app.db.trainer_repo.update_trainer_availability", _upd_avail)
     monkeypatch.setattr("app.db.trainer_repo.coach_relevant_trainer_ids", lambda *a, **k: _async_set({1}))
+    monkeypatch.setattr("app.db.trainer_repo.count_trainers_filtered", lambda *a, **k: _async_val(3))
+    monkeypatch.setattr("app.db.trainer_repo.recompute_trainer_workloads", lambda *a, **k: _async_val({}))
+    monkeypatch.setattr("app.db.cohort_repo.count_cohorts_filtered", lambda *a, **k: _async_val(1))
+    monkeypatch.setattr(
+        "app.db.cohort_repo.soft_delete_cohort_row", lambda *a, **k: _async_val({"cohort_id": 1, "deleted_at": None})
+    )
+    monkeypatch.setattr("app.db.snapshot_repo.compute_trainer_data_quality", lambda *a, **k: _async_val({}))
     monkeypatch.setattr("app.db.notification_repo.create_notification", _create_notif)
     monkeypatch.setattr("app.db.notification_repo.delete_notifications_by_cohort", _del_notifs)
 

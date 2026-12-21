@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from app.auth.models import CallerContext
 from app.mcp_server import (
     allocation_tools,
+    bulk_tools,
     cohort_tools,
     email_tools,
     notification_report_tools,
@@ -35,6 +36,7 @@ from app.mcp_server.schemas import (
     DeleteUserInput,
     ExplainAllocationInput,
     GetAllocationSummaryInput,
+    GetBulkJobStatusInput,
     GetCohortInput,
     GetCurrentDateInput,
     GetDashboardSummaryInput,
@@ -48,12 +50,14 @@ from app.mcp_server.schemas import (
     MarkNotificationsReadInput,
     OverrideCohortStatusInput,
     OverrideTrainerInput,
+    ProposeBulkChangeInput,
     ReallocateCohortInput,
     RecordSyncOutcomeInput,
     ResetUserPasswordInput,
     RunAllocationInput,
     SearchCohortsInput,
     SearchTrainersInput,
+    SelectRecordsInput,
     SendSimulatedEmailInput,
     SetTrainerAvailabilityInput,
     ToolExecutionResult,
@@ -430,6 +434,41 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description="Compute an exact calendar date by adding/subtracting days, months, or years from base_date.",
         input_model=CalculateDateInput,
         handler=utility_tools.tool_calculate_date,
+        is_mutating=False,
+        access="read",
+    ),
+    # Bulk engine tools (two-step select -> propose -> confirm -> chunked execution)
+    "select_records": ToolSpec(
+        name="select_records",
+        description=(
+            "Select trainer, cohort, or email records with server-side typed filters (e.g., has_active_cohort, "
+            "workload_eq, skill_contains, available_on). Returns exact total_count, next_cursor, content_hash, "
+            "snapshot_id/result_set_id, dual workload/open-cohort discrepancy info, data quality flags, "
+            "and sample rows."
+        ),
+        input_model=SelectRecordsInput,
+        handler=bulk_tools.tool_select_records,
+        is_mutating=False,
+        access="write",
+    ),
+    "propose_bulk_change": ToolSpec(
+        name="propose_bulk_change",
+        description=(
+            "Create a single confirmation card for a bulk operation (soft_delete, hard_delete, restore, "
+            "update_trainers, update_cohorts, change_cohort_status, assign_trainer, extend_dates, "
+            "create_trainers, create_cohorts, email_sync) against a snapshot_id from select_records. "
+            "Never writes until the user clicks Confirm on the card."
+        ),
+        input_model=ProposeBulkChangeInput,
+        handler=bulk_tools.tool_propose_bulk_change,
+        is_mutating=True,
+        access="write",
+    ),
+    "get_bulk_job_status": ToolSpec(
+        name="get_bulk_job_status",
+        description="Inspect progress and stored counts (processed/total/succeeded/failed/skipped) of a bulk job.",
+        input_model=GetBulkJobStatusInput,
+        handler=bulk_tools.tool_get_bulk_job_status,
         is_mutating=False,
         access="read",
     ),
