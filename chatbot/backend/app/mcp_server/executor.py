@@ -84,7 +84,7 @@ class ToolExecutor:
             )
 
         # 2. Strict Pydantic validation (rejects extra caller spoofing args)
-        if tool_name == "select_records" and not raw_args.get("thread_id") and thread_id:
+        if tool_name in {"select_records", "resolve_target"} and not raw_args.get("thread_id") and thread_id:
             raw_args = {**raw_args, "thread_id": thread_id}
         try:
             validated = spec.input_model.model_validate(raw_args)
@@ -392,6 +392,7 @@ class ToolExecutor:
                     entity="trainer",
                     proposed_id=tid,
                     proposed_name=str(tr["name"]),
+                    requested_name=validated_dict.get("requested_name"),
                 )
                 if not matched:
                     WRONG_TARGET_BLOCKED_TOTAL.labels(entity="trainer").inc()
@@ -405,14 +406,57 @@ class ToolExecutor:
                     )
                 cohorts = await cohort_repo.search_cohorts(conn, caller, limit=50, offset=0)
                 affected = [str(c["cohort_code"]) for c in cohorts if c.get("assigned_trainer_id") == tid]
-                context_details = {"trainer_name": tr["name"], "affected_cohorts": affected}
-            elif tool_name == "propose_bulk_change":
+                linked_user = None
+                if tr.get("user_id") is not None:
+                    lu = await user_repo.get_user_by_id(conn, int(tr["user_id"]))
+                    if lu is not None:
+                        linked_user = {
+                            "user_id": int(lu["user_id"]),
+                            "name": str(lu["name"]),
+                            "email": str(lu["email"]),
+                            "role": str(lu["role"]),
+                        }
+                context_details = {
+                    "trainer_name": tr["name"],
+                    "affected_cohorts": affected,
+                    "linked_user": linked_user,
+                }
+            elif tool_name == "restore_trainer":
+                tid = int(validated_dict["trainer_id"])
+                tr = await trainer_repo.get_trainer_by_id(conn, tid, include_deleted=True)
+                if tr is None:
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Trainer #{tid} not found"),
+                    )
+                context_details = {"trainer_name": tr["name"]}
+            elif tool_name == "restore_cohort":
+                cid = int(validated_dict["cohort_id"])
+                ch = await cohort_repo.get_cohort_by_id(conn, cid, include_deleted=True)
+                if ch is None:
+                    return ToolExecutionResult(
+                        ok=False,
+                        tool_name=tool_name,
+                        error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"Cohort #{cid} not found"),
+                    )
+                context_details = {"cohort_code": ch["cohort_code"]}
+            elif tool_name in {"propose_bulk_change", "stage_bulk_write"}:
                 t_card = time.perf_counter()
+                bulk_args = dict(validated_dict)
+                if tool_name == "stage_bulk_write":
+                    op_map = {
+                        ("create", "cohort"): "create_cohorts",
+                        ("create", "trainer"): "create_trainers",
+                        ("update", "cohort"): "update_cohorts",
+                        ("update", "trainer"): "update_trainers",
+                    }
+                    bulk_args["operation"] = op_map[(str(bulk_args["operation"]), str(bulk_args["entity"]))]
                 try:
-                    bulk_info = await build_bulk_proposal(conn, caller, self._settings, validated_dict)
+                    bulk_info = await build_bulk_proposal(conn, caller, self._settings, bulk_args)
                 except BulkValidationError as bexc:
                     BULK_REQUESTS_TOTAL.labels(
-                        operation=str(validated_dict.get("operation", "unknown")),
+                        operation=str(bulk_args.get("operation", "unknown")),
                         status=bexc.code.lower(),
                     ).inc()
                     err_map = {
@@ -432,7 +476,7 @@ class ToolExecutor:
                     )
                 BULK_CARD_BUILD_SECONDS.observe(time.perf_counter() - t_card)
                 BULK_REQUESTS_TOTAL.labels(
-                    operation=str(validated_dict.get("operation", "unknown")),
+                    operation=str(bulk_args.get("operation", "unknown")),
                     status="proposed",
                 ).inc()
                 context_details = bulk_info
@@ -446,6 +490,11 @@ class ToolExecutor:
                         error=ToolErrorModel(code=ToolErrorCode.NOT_FOUND, message=f"User #{uid} not found"),
                     )
                 context_details = {"email": u["email"], "old_role": u["role"]}
+                if tool_name == "delete_user":
+                    preview = await user_repo.get_user_delete_preview(conn, uid)
+                    if preview:
+                        context_details["linked_trainer"] = preview.get("soft_delete_trainer")
+                        context_details["blocking_cohorts"] = preview.get("blocking_cohorts") or []
 
             proposal = build_hitl_proposal(tool_name, validated_dict, context_details)
             payload_hash = str(
@@ -472,6 +521,13 @@ class ToolExecutor:
                 warnings=proposal.warnings,
                 total_count=int(total_count_val) if total_count_val is not None else None,
                 filter_summary=str(filter_summary_val) if filter_summary_val is not None else None,
+                metadata=proposal.metadata,
+            )
+            await hitl_repo.supersede_pending_hitls(
+                conn,
+                thread_id=thread_id,
+                user_id=caller.user_id,
+                exclude_hitl_id=str(hitl_row["hitl_id"]),
             )
             await audit_repo.append_audit_log(
                 conn,

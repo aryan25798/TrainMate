@@ -10,6 +10,21 @@ from psycopg import AsyncConnection
 from app.db import conversation_repo, snapshot_repo
 
 
+def names_agree(requested_name: str, matched_name: str) -> tuple[bool, bool]:
+    """Return (agrees, is_exact). Checks first name and surname tokens without guessing."""
+    req_tokens = [t for t in re.split(r"\s+", requested_name.strip().lower()) if t]
+    mat_tokens = [t for t in re.split(r"\s+", matched_name.strip().lower()) if t]
+    if not req_tokens or not mat_tokens:
+        return True, False
+    if req_tokens == mat_tokens:
+        return True, True
+    if req_tokens[0] != mat_tokens[0]:
+        return False, False
+    if len(req_tokens) > 1 and len(mat_tokens) > 1 and req_tokens[-1] != mat_tokens[-1]:
+        return False, False
+    return True, False
+
+
 async def check_single_target_matches_context(
     conn: AsyncConnection[dict[str, Any]],
     *,
@@ -19,13 +34,25 @@ async def check_single_target_matches_context(
     proposed_id: int,
     proposed_name: str,
     result_set_id: str | None = None,
+    requested_name: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Verify a single-target mutation matches the most recent explicit entity name in the thread.
+    """Verify a single-target mutation matches the requested name and most recent explicit referent.
 
-    Matches ONLY against live entity names stored in the thread's record snapshot — zero hardcoded
-    keyword lists. If the user's most recent message explicitly names a DIFFERENT trainer/cohort
-    from the snapshot, blocks card creation before any confirmation card is shown.
+    Matches ONLY against the explicit requested_name and live entity names stored in the thread's
+    record snapshot — zero hardcoded keyword lists.
     """
+    if requested_name and requested_name.strip():
+        agrees, _exact = names_agree(requested_name, proposed_name)
+        if not agrees:
+            return (
+                False,
+                (
+                    f"Target name mismatch blocked: you asked for '{requested_name.strip()}', "
+                    f"but the card proposed {entity} '{proposed_name}' (#{proposed_id}). "
+                    "Please confirm which record you mean."
+                ),
+            )
+
     if result_set_id:
         snap = await snapshot_repo.get_snapshot(conn, result_set_id, user_id=user_id)
         if snap is None:

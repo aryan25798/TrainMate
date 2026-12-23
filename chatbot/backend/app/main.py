@@ -29,6 +29,7 @@ from app.api.middleware import (
 )
 from app.api.routers import admin, agent, auth, emails, health, metrics, notifications, resources
 from app.config import Settings, get_settings
+from app.db import hitl_repo
 from app.db.pool import DatabaseManager
 from app.db.reconciliation import check_trainer_workload_reconciliation
 from app.db.transactions import rls_transaction
@@ -59,6 +60,25 @@ async def _reconciliation_loop(app: FastAPI, settings: Settings) -> None:
             raise
         except Exception:
             logger.warning("Scheduled workload reconciliation / checkpoint prune failed")
+
+
+async def _hitl_expiry_loop(app: FastAPI, settings: Settings) -> None:
+    while True:
+        await asyncio.sleep(30)
+        db: DatabaseManager | None = getattr(app.state, "db", None)
+        if db is None or db.app_pool is None:
+            continue
+        try:
+            async with rls_transaction(
+                db.app_pool, None, set_chatbot_role=settings.db_set_chatbot_role, access="write"
+            ) as conn:
+                expired = await hitl_repo.expire_stale_hitls(conn)
+                if expired:
+                    logger.info("Expired stale HITL cards", extra={"extra_data": {"count": expired}})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("Scheduled HITL expiry sweep failed", exc_info=True)
 
 
 async def _event_loop_lag_monitor() -> None:
@@ -100,9 +120,11 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
         recon_task: asyncio.Task[None] | None = None
         lag_task: asyncio.Task[None] | None = None
+        expiry_task: asyncio.Task[None] | None = None
         if settings.app_env != "test":
             recon_task = asyncio.create_task(_reconciliation_loop(app, settings))
             lag_task = asyncio.create_task(_event_loop_lag_monitor())
+            expiry_task = asyncio.create_task(_hitl_expiry_loop(app, settings))
 
         logger.info(
             "TrainMate Chatbot backend started",
@@ -116,6 +138,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                 recon_task.cancel()
             if lag_task is not None:
                 lag_task.cancel()
+            if expiry_task is not None:
+                expiry_task.cancel()
             await db.close()
             logger.info("TrainMate Chatbot backend stopped")
 

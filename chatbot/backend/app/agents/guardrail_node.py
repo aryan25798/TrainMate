@@ -69,26 +69,60 @@ async def guarded_tool_call(
 
     if res.error and res.error.code == ToolErrorCode.CONFIRMATION_REQUIRED and res.data:
         hitl_req = res.data.get("hitl_request")
-        if event_cb and isinstance(hitl_req, dict):
-            await event_cb("confirmation_required", hitl_req)
+        if event_cb:
+            await event_cb(
+                "tool_finished",
+                {
+                    "tool": tool_name,
+                    "ok": True,
+                    "step_status": "succeeded",
+                    "summary": "Waiting for your confirmation",
+                },
+            )
+            if isinstance(hitl_req, dict):
+                await event_cb("confirmation_required", hitl_req)
     elif event_cb:
         await event_cb(
             "tool_finished",
             {
                 "tool": tool_name,
                 "ok": res.ok,
+                "step_status": "succeeded" if res.ok else "failed",
                 "summary": _summarize_tool_result(res),
+                "error": None if res.ok else (res.error.message if res.error else "Failed"),
             },
         )
     return res
 
 
 def _summarize_tool_result(res: ToolExecutionResult) -> str:
+    if res.error and res.error.code == ToolErrorCode.CONFIRMATION_REQUIRED:
+        return "Waiting for your confirmation"
     if not res.ok:
         return res.error.message if res.error else "Failed"
     data = res.data or {}
+    if "total_count" in data and res.tool_name in {
+        "select_records",
+        "list_trainers",
+        "search_trainers",
+        "search_cohorts",
+    }:
+        noun = "record"
+        if "trainers" in data or data.get("entity") == "trainer":
+            noun = "trainer"
+        elif "cohorts" in data or data.get("entity") == "cohort":
+            noun = "cohort"
+        cnt = int(data["total_count"])
+        return f"Found {cnt} {noun}{'' if cnt == 1 else 's'}"
+    if "candidates" in data and isinstance(data["candidates"], list):
+        cnt = len(data["candidates"])
+        return f"Matched {cnt} candidate{'' if cnt == 1 else 's'}"
+    if "coaches" in data and isinstance(data["coaches"], list):
+        cnt = len(data["coaches"])
+        return f"Found {cnt} active coach{'' if cnt == 1 else 'es'}"
     if "count" in data:
-        return f"{data['count']} result(s)"
+        cnt = int(data["count"])
+        return f"Found {cnt} result{'' if cnt == 1 else 's'}"
     if "unread_count" in data:
         return f"{data['unread_count']} unread"
     if "marked_read" in data:
@@ -96,4 +130,8 @@ def _summarize_tool_result(res: ToolExecutionResult) -> str:
     if "cohort" in data and isinstance(data["cohort"], dict):
         c = data["cohort"]
         return f"Cohort {c.get('cohort_code', '')} ({c.get('status', '')})"
-    return "Completed"
+    if res.tool_name == "read_back":
+        if str(data.get("status", "")).upper() in {"RUNNING", "PENDING"}:
+            return str(data.get("message") or "Job still running")
+        return f"Verified {len(data.get('records') or [])} stored record(s)"
+    return "Done"

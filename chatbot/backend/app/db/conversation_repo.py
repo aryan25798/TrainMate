@@ -219,6 +219,8 @@ async def append_message(
     tool_events: list[dict[str, Any]] | None = None,
     cards: list[dict[str, Any]] | None = None,
     hitl_id: str | None = None,
+    parent_message_id: int | None = None,
+    branch_id: str = "main",
 ) -> dict[str, Any]:
     """Append message with monotonic per-thread sequence and update thread preview/count in one tx."""
     preview = content.strip().replace("\n", " ")[:240]
@@ -241,11 +243,13 @@ async def append_message(
         await cur.execute(
             """
             INSERT INTO chatbot.chat_message (
-                thread_id, user_id, role, content, tool_events, structured, hitl_id, sequence
+                thread_id, user_id, role, content, tool_events, structured, hitl_id, sequence,
+                parent_message_id, branch_id
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s::uuid, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::uuid, %s, %s, %s)
             RETURNING id AS message_id, thread_id, user_id, role, content,
-                      tool_events, structured AS cards, hitl_id, created_at, sequence
+                      tool_events, structured AS cards, hitl_id, created_at, sequence,
+                      parent_message_id, branch_id, superseded
             """,
             (
                 thread_id,
@@ -256,11 +260,34 @@ async def append_message(
                 Jsonb(cards or []),
                 hitl_id,
                 next_seq,
+                parent_message_id,
+                branch_id,
             ),
         )
         row = await cur.fetchone()
         assert row is not None
         return dict(row)
+
+
+async def supersede_message_branch(
+    conn: AsyncConnection[Any],
+    *,
+    thread_id: str,
+    user_id: int,
+    message_id: int,
+) -> None:
+    """Mark an edited message (and any later messages in that thread) as superseded without deleting history."""
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE chatbot.chat_message
+            SET superseded = TRUE
+            WHERE thread_id = %s
+              AND user_id = %s
+              AND id >= %s
+            """,
+            (thread_id, user_id, message_id),
+        )
 
 
 async def list_messages(

@@ -271,12 +271,41 @@ async def tool_delete_user(
             actor_user_id=caller.user_id,
             delete_chat_history=True,
             cohort_reassignments={},
+            soft_delete_linked_trainer=args.include_linked_trainer,
+        )
+    except pg_errors.ForeignKeyViolation as exc:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_user",
+            error=ToolErrorModel(
+                code=ToolErrorCode.CONFLICT,
+                message="User cannot be deleted because another record still references it.",
+                details={
+                    "reason_code": "FOREIGN_KEY_VIOLATION",
+                    "failed_step": "delete_user",
+                    "constraint": getattr(exc.diag, "constraint_name", None),
+                },
+            ),
         )
     except ValueError as exc:
         return ToolExecutionResult(
             ok=False,
             tool_name="delete_user",
-            error=ToolErrorModel(code=ToolErrorCode.CONFLICT, message=str(exc)),
+            error=ToolErrorModel(
+                code=ToolErrorCode.CONFLICT,
+                message=str(exc),
+                details={"reason_code": "DELETE_BLOCKED", "failed_step": "delete_user"},
+            ),
+        )
+    except RuntimeError as exc:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="delete_user",
+            error=ToolErrorModel(
+                code=ToolErrorCode.INTERNAL,
+                message=str(exc),
+                details={"reason_code": "ORPHAN_CHECK_FAILED", "failed_step": "orphan_check"},
+            ),
         )
     return ToolExecutionResult(
         ok=True,

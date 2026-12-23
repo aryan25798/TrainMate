@@ -20,6 +20,7 @@ from app.mcp_server.schemas import (
     DeleteTrainerInput,
     GetTrainerCapacityInput,
     ListTrainersInput,
+    RestoreTrainerInput,
     SearchTrainersInput,
     SetTrainerAvailabilityInput,
     ToolErrorCode,
@@ -54,7 +55,24 @@ async def tool_search_trainers(
     items = [serialize_row(r) for r in rows]
     next_cursor = str(items[-1]["trainer_id"]) if items and (args.offset + len(items)) < total_count else None
     dq = await snapshot_repo.compute_trainer_data_quality(conn) if caller.role == Role.ADMIN else {}
-    cards = [{"type": "trainer_list", "trainers": items}] if items else []
+    cards = (
+        [
+            {
+                "type": "result_table",
+                "entity": "trainer",
+                "total_count": total_count,
+                "returned_count": len(items),
+                "next_cursor": next_cursor,
+                "filter_summary": args.query
+                or args.skill
+                or ("Available only" if args.only_available else "All active trainers"),
+                "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+                "rows": items[:25],
+            }
+        ]
+        if items
+        else []
+    )
     return ToolExecutionResult(
         ok=True,
         tool_name="search_trainers",
@@ -105,7 +123,22 @@ async def tool_get_trainer_capacity(
             ok=True,
             tool_name="get_trainer_capacity",
             data={"count": len(items), "trainers": items},
-            cards=[{"type": "trainer_list", "trainers": items}] if items else [],
+            cards=(
+                [
+                    {
+                        "type": "result_table",
+                        "entity": "trainer",
+                        "total_count": len(items),
+                        "returned_count": len(items[:25]),
+                        "next_cursor": None,
+                        "filter_summary": "Trainer capacity overview",
+                        "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+                        "rows": items[:25],
+                    }
+                ]
+                if items
+                else []
+            ),
         )
 
     if caller.role == Role.COACH:
@@ -261,7 +294,24 @@ async def tool_list_trainers(
             "data_quality": dq,
             "trainers": items,
         },
-        cards=[{"type": "trainer_list", "trainers": items}] if items else [],
+        cards=(
+            [
+                {
+                    "type": "result_table",
+                    "entity": "trainer",
+                    "total_count": total_count,
+                    "returned_count": len(items),
+                    "next_cursor": next_cursor,
+                    "filter_summary": args.query
+                    or args.skill
+                    or ("Available only" if args.only_available else "All active trainers"),
+                    "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+                    "rows": items[:25],
+                }
+            ]
+            if items
+            else []
+        ),
     )
 
 
@@ -423,6 +473,9 @@ async def tool_delete_trainer(
             ),
         )
     soft_deleted = await trainer_repo.soft_delete_trainer_row(conn, args.trainer_id, updated_by=caller.user_id)
+    user_soft_deleted = False
+    if soft_deleted is not None and args.include_linked_user and locked.get("user_id") is not None:
+        user_soft_deleted = await user_repo.delete_user_row(conn, int(locked["user_id"]))
     return ToolExecutionResult(
         ok=soft_deleted is not None,
         tool_name="delete_trainer",
@@ -431,8 +484,40 @@ async def tool_delete_trainer(
             "soft_deleted": soft_deleted is not None,
             "trainer_id": args.trainer_id,
             "trainer_name": locked["name"],
+            "linked_user_deactivated": user_soft_deleted,
             "deleted_at": soft_deleted["deleted_at"].isoformat()
             if soft_deleted and soft_deleted.get("deleted_at")
             else None,
         },
+    )
+
+
+async def tool_restore_trainer(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: RestoreTrainerInput,
+) -> ToolExecutionResult:
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="restore_trainer",
+            error=ToolErrorModel(
+                code=ToolErrorCode.FORBIDDEN,
+                message="Role does not hold permission 'trainer:restore'.",
+            ),
+        )
+    restored = await trainer_repo.restore_trainer_row(conn, args.trainer_id, updated_by=caller.user_id)
+    if restored is None:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="restore_trainer",
+            error=ToolErrorModel(
+                code=ToolErrorCode.NOT_FOUND,
+                message=f"Soft-deleted trainer #{args.trainer_id} not found.",
+            ),
+        )
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="restore_trainer",
+        data={"restored": True, "trainer_id": args.trainer_id, "trainer": serialize_row(restored)},
     )

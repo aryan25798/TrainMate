@@ -291,6 +291,11 @@ async def update_trainer_rest(
     return _handle_tool_result(res, response)
 
 
+class TrainerHardDeleteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm_name: str = Field(min_length=1, max_length=150)
+
+
 @router.delete("/trainers/{trainer_id}")
 async def delete_trainer_rest(
     trainer_id: int,
@@ -305,6 +310,107 @@ async def delete_trainer_rest(
         thread_id="admin-console",
     )
     return _handle_tool_result(res, response)
+
+
+@router.post("/trainers/{trainer_id}/restore")
+async def restore_trainer_rest(
+    trainer_id: int,
+    request: Request,
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+) -> dict[str, Any]:
+    """Admin-console-only restore of a soft-deleted trainer."""
+    from app.db import audit_repo, trainer_repo
+    from app.db.transactions import rls_transaction
+    from app.guardrail.policy import AuthorizationError, assert_permission
+    from app.mcp_server.tx_helpers import serialize_row
+
+    try:
+        assert_permission(caller, "trainer:restore")
+    except AuthorizationError as exc:
+        raise ApiError(403, "forbidden", exc.message) from exc
+
+    db = request.app.state.db
+    settings = request.app.state.executor._settings
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="write"
+    ) as conn:
+        restored = await trainer_repo.restore_trainer_row(conn, trainer_id, updated_by=caller.user_id)
+        if restored is None:
+            raise ApiError(404, "not_found", f"Soft-deleted trainer #{trainer_id} not found.")
+        await audit_repo.append_audit_log(
+            conn,
+            actor_user_id=caller.user_id,
+            actor_role=caller.role.value,
+            action_type="TRAINER_RESTORED",
+            tool_name="restore_trainer",
+            args={"trainer_id": trainer_id},
+            result_status="OK",
+            result_summary={"restored": True, "trainer_id": trainer_id},
+            thread_id="admin-console",
+        )
+    return {"restored": True, "trainer": serialize_row(restored)}
+
+
+@router.post("/trainers/{trainer_id}/hard-delete")
+async def hard_delete_trainer_rest(
+    trainer_id: int,
+    body: TrainerHardDeleteBody,
+    request: Request,
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+) -> dict[str, Any]:
+    """Admin-console-only 2-step permanent delete: requires soft-delete first, zero cohort history, exact name match."""
+    from psycopg import errors as pg_errors
+
+    from app.db import audit_repo, trainer_repo
+    from app.db.transactions import rls_transaction
+    from app.guardrail.policy import AuthorizationError, assert_permission
+
+    try:
+        assert_permission(caller, "trainer:hard_delete")
+    except AuthorizationError as exc:
+        raise ApiError(403, "forbidden", exc.message) from exc
+
+    db = request.app.state.db
+    settings = request.app.state.executor._settings
+    async with rls_transaction(
+        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="hard_delete"
+    ) as conn:
+        tr = await trainer_repo.get_trainer_by_id(conn, trainer_id, include_deleted=True, for_update=True)
+        if tr is None:
+            raise ApiError(404, "not_found", f"Trainer #{trainer_id} not found.")
+        if tr.get("deleted_at") is None:
+            raise ApiError(409, "soft_delete_required", "Trainer must be soft-deleted before permanent deletion.")
+        if str(tr.get("name", "")).strip() != body.confirm_name.strip():
+            raise ApiError(400, "name_mismatch", "Typed name does not exactly match the trainer's name.")
+        hist_cnt = await trainer_repo.count_trainer_cohort_history(conn, trainer_id)
+        if hist_cnt > 0:
+            raise ApiError(
+                409,
+                "cohort_history_exists",
+                f"Cannot permanently delete trainer #{trainer_id}: {hist_cnt} cohort record(s) reference this trainer.",
+            )
+        try:
+            deleted = await trainer_repo.delete_trainer_row(conn, trainer_id)
+        except pg_errors.ForeignKeyViolation as exc:
+            raise ApiError(
+                409,
+                "foreign_key_restrict",
+                "Database blocked permanent delete because cohort history still references this trainer.",
+            ) from exc
+        if not deleted:
+            raise ApiError(409, "hard_delete_failed", "Trainer could not be permanently deleted.")
+        await audit_repo.append_audit_log(
+            conn,
+            actor_user_id=caller.user_id,
+            actor_role=caller.role.value,
+            action_type="TRAINER_HARD_DELETED",
+            tool_name="hard_delete_trainer",
+            args={"trainer_id": trainer_id, "name": str(tr.get("name", ""))},
+            result_status="OK",
+            result_summary={"hard_deleted": True, "trainer_id": trainer_id},
+            thread_id="admin-console",
+        )
+    return {"hard_deleted": True, "trainer_id": trainer_id}
 
 
 # ---------------------------------------------------------------------------

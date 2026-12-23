@@ -362,7 +362,7 @@ In `chatbot/backend/app/mcp_server/client.py`, `MCPToolClient.call_tool()` calls
 
 ### Tool Groups Overview
 
-See [Appendix B.2](#b2-mcp-tools-44-total) for the complete generated table of all **40** MCP tools, arguments, access pools, roles, and HITL flags.
+See [Appendix B.2](#b2-mcp-tools-49-total) for the complete generated table of all **40** MCP tools, arguments, access pools, roles, and HITL flags.
 
 | Group | Implementation file | Examples |
 | --- | --- | --- |
@@ -487,7 +487,7 @@ When two people edit the same cohort at once, PostgreSQL row locks (`FOR UPDATE`
 
 `create_app()` attaches middleware (`RequestContextMiddleware`, `SecurityHeadersMiddleware`, `BodyLimitAndSpoofGuardMiddleware`, `CORSMiddleware`), mounts routers under `/api` (plus `/health`, `/ready`, `/metrics`), and initializes lifespan resources (`DatabaseManager`, `LLMRouter`, `ToolExecutor`, `MCPToolClient`, `AgentOrchestrator`, `EmailSyncService`, `ChatRunManager`).
 
-See [Appendix B.3](#b3-fastapi-endpoints-101-routes) for every API endpoint. (The route count is **87** because `/api/...` routes are mounted under both `/api` and `/api/v1` for compatibility.)
+See [Appendix B.3](#b3-fastapi-endpoints-107-routes) for every API endpoint. (The route count is **87** because `/api/...` routes are mounted under both `/api` and `/api/v1` for compatibility.)
 
 ### Auth & Token Flow (`chatbot/backend/app/api/routers/auth.py`)
 
@@ -946,7 +946,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `guardrail` | Code-only node | none | `none` |
 | `direct_tools` | Code-only node | executes queued MCP calls | `none` |
 
-### B.2 MCP Tools (44 total)
+### B.2 MCP Tools (49 total)
 
 | Tool | Args | Access | Roles | HITL | Agents |
 | --- | --- | --- | --- | --- | --- |
@@ -961,8 +961,8 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `delete_cohort` | cohort_id, expected_version | write | ADMIN | yes | cohort_allocation |
 | `delete_cohorts` | cohort_ids | write | ADMIN | yes | cohort_allocation |
 | `delete_notification` | notification_id | write | ADMIN | conditional/no | mailbox_reporting |
-| `delete_trainer` | trainer_id | write | ADMIN | yes | trainer_capacity |
-| `delete_user` | user_id | write | ADMIN | yes | mailbox_reporting |
+| `delete_trainer` | include_linked_user, requested_name, trainer_id | write | ADMIN | yes | trainer_capacity |
+| `delete_user` | include_linked_trainer, user_id | write | ADMIN | yes | mailbox_reporting |
 | `explain_allocation` | cohort_id | read | ADMIN, COACH | conditional/no | cohort_allocation |
 | `get_allocation_summary` | none | read | ADMIN, COACH | conditional/no | mailbox_reporting |
 | `get_bulk_job_status` | job_id | read | ADMIN, COACH | conditional/no | cohort_allocation, trainer_capacity |
@@ -981,21 +981,26 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `override_cohort_status` | cohort_id, expected_version, reason, status, trainer_id | write | ADMIN | conditional/no | cohort_allocation |
 | `override_trainer` | cohort_id, new_trainer_id, reason | write | ADMIN | yes | cohort_allocation |
 | `propose_bulk_change` | batch_limit, batch_offset, entity, operation, reason, result_set_id, rows, scope_confirmed, snapshot_id, values | write | ADMIN, COACH | yes | cohort_allocation, trainer_capacity |
+| `read_back` | entity, ids, job_id | read | ADMIN, COACH | conditional/no | direct only |
 | `reallocate_cohort` | cohort_id | write | ADMIN, COACH | conditional/no | cohort_allocation |
 | `record_sync_outcome` | cohort_code, cohort_id, details, email_id, fingerprint, outcome | write | COACH | conditional/no | direct only |
 | `reset_user_password` | new_password, user_id | write | ADMIN | conditional/no | mailbox_reporting |
+| `resolve_target` | entity, query, thread_id | write | ADMIN, COACH | conditional/no | direct only |
+| `restore_cohort` | cohort_id | write | ADMIN | yes | direct only |
+| `restore_trainer` | trainer_id | write | ADMIN | yes | direct only |
 | `run_allocation` | cohort_id | write | ADMIN, COACH | conditional/no | cohort_allocation |
 | `search_cohorts` | limit, offset, query, service_line, status | read | ADMIN, COACH | conditional/no | cohort_allocation |
 | `search_trainers` | limit, offset, only_available, query, skill | read | ADMIN, COACH | conditional/no | trainer_capacity |
 | `select_records` | cursor, entity, filters, page_size, thread_id | write | ADMIN, COACH | conditional/no | cohort_allocation, trainer_capacity |
 | `send_simulated_email` | body, recipient_coach_user_id, subject | write | ADMIN | conditional/no | email_intake |
 | `set_trainer_availability` | available, available_from, available_till, trainer_id | write | ADMIN | yes | trainer_capacity |
+| `stage_bulk_write` | batch_limit, batch_offset, entity, operation, reason, rows, snapshot_id, values | write | ADMIN, COACH | yes | direct only |
 | `update_cohort` | cohort_id, end_date, expected_version, location, required_skill, service_line, start_date, stream, trainee_count, vertical | write | ADMIN, COACH | conditional/no | cohort_allocation |
 | `update_cohorts` | updates | write | ADMIN, COACH | yes | cohort_allocation |
 | `update_trainers` | updates | write | ADMIN | yes | trainer_capacity |
 | `update_user` | active, confirm_email_change, email, name, role, user_id | write | ADMIN | conditional/no | mailbox_reporting |
 
-### B.3 FastAPI Endpoints (101 routes)
+### B.3 FastAPI Endpoints (107 routes)
 
 | Method | Path | Module | Function |
 | --- | --- | --- | --- |
@@ -1008,6 +1013,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `POST` | `/api/agent/email-sync` | `app.api.routers.agent` | `run_email_sync` |
 | `GET` | `/api/agent/history` | `app.api.routers.agent` | `get_history` |
 | `GET` | `/api/agent/snapshots/{snapshot_id}/rows` | `app.api.routers.agent` | `get_snapshot_rows` |
+| `GET` | `/api/agent/suggestions` | `app.api.routers.agent` | `get_suggestions` |
 | `GET` | `/api/agent/threads` | `app.api.routers.agent` | `list_threads` |
 | `GET` | `/api/agent/threads/{thread_id}/state` | `app.api.routers.agent` | `get_thread_state` |
 | `GET` | `/api/audit` | `app.api.routers.admin` | `list_audit_rest` |
@@ -1040,6 +1046,8 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `DELETE` | `/api/trainers/{trainer_id}` | `app.api.routers.admin` | `delete_trainer_rest` |
 | `GET` | `/api/trainers/{trainer_id}` | `app.api.routers.resources` | `get_trainer_detail` |
 | `PATCH` | `/api/trainers/{trainer_id}` | `app.api.routers.admin` | `update_trainer_rest` |
+| `POST` | `/api/trainers/{trainer_id}/hard-delete` | `app.api.routers.admin` | `hard_delete_trainer_rest` |
+| `POST` | `/api/trainers/{trainer_id}/restore` | `app.api.routers.admin` | `restore_trainer_rest` |
 | `GET` | `/api/users` | `app.api.routers.admin` | `list_users_rest` |
 | `POST` | `/api/users` | `app.api.routers.admin` | `create_user_rest` |
 | `DELETE` | `/api/users/{user_id}` | `app.api.routers.admin` | `delete_user_rest` |
@@ -1057,6 +1065,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `POST` | `/api/v1/agent/email-sync` | `app.api.routers.agent` | `run_email_sync` |
 | `GET` | `/api/v1/agent/history` | `app.api.routers.agent` | `get_history` |
 | `GET` | `/api/v1/agent/snapshots/{snapshot_id}/rows` | `app.api.routers.agent` | `get_snapshot_rows` |
+| `GET` | `/api/v1/agent/suggestions` | `app.api.routers.agent` | `get_suggestions` |
 | `GET` | `/api/v1/agent/threads` | `app.api.routers.agent` | `list_threads` |
 | `GET` | `/api/v1/agent/threads/{thread_id}/state` | `app.api.routers.agent` | `get_thread_state` |
 | `GET` | `/api/v1/audit` | `app.api.routers.admin` | `list_audit_rest` |
@@ -1087,6 +1096,8 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `DELETE` | `/api/v1/trainers/{trainer_id}` | `app.api.routers.admin` | `delete_trainer_rest` |
 | `GET` | `/api/v1/trainers/{trainer_id}` | `app.api.routers.resources` | `get_trainer_detail` |
 | `PATCH` | `/api/v1/trainers/{trainer_id}` | `app.api.routers.admin` | `update_trainer_rest` |
+| `POST` | `/api/v1/trainers/{trainer_id}/hard-delete` | `app.api.routers.admin` | `hard_delete_trainer_rest` |
+| `POST` | `/api/v1/trainers/{trainer_id}/restore` | `app.api.routers.admin` | `restore_trainer_rest` |
 | `GET` | `/api/v1/users` | `app.api.routers.admin` | `list_users_rest` |
 | `POST` | `/api/v1/users` | `app.api.routers.admin` | `create_user_rest` |
 | `DELETE` | `/api/v1/users/{user_id}` | `app.api.routers.admin` | `delete_user_rest` |
@@ -1108,7 +1119,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `chatbot.agent_audit_log` | `audit_id` (BIGSERIAL PRIMARY), `actor_user_id` (BIGINT NOT), `actor_role` (VARCHAR(20) NOT), `action_type` (VARCHAR(40) NOT), `tool_name` (VARCHAR(100) NOT), `redacted_args` (JSONB NOT), `result_status` (VARCHAR(30) NOT), `result_summary` (JSONB NOT), `thread_id` (VARCHAR(128) NULL), `idempotency_key` (VARCHAR(128) NULL), `request_id` (VARCHAR(64) NULL), `created_at` (TIMESTAMPTZ NOT), `actor_email` (VARCHAR(150)) |
 | `chatbot.bulk_job` | `job_id` (UUID PRIMARY), `hitl_id` (UUID NULL), `snapshot_id` (UUID NULL), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `actor_role` (VARCHAR(20) NOT), `entity` (VARCHAR(20) NOT), `operation` (VARCHAR(40) NOT), `payload` (JSONB NOT), `content_hash` (VARCHAR(64) NOT), `status` (VARCHAR(20) NOT), `chunk_size` (INTEGER NOT), `total_rows` (INTEGER NOT), `processed_rows` (INTEGER NOT), `succeeded_rows` (INTEGER NOT), `failed_rows` (INTEGER NOT), `skipped_rows` (INTEGER NOT), `last_committed_chunk` (INTEGER NOT), `stored_summary` (JSONB NOT), `created_at` (TIMESTAMPTZ NOT), `started_at` (TIMESTAMPTZ NULL), `completed_at` (TIMESTAMPTZ NULL) |
 | `chatbot.bulk_job_item` | `item_id` (BIGSERIAL PRIMARY), `job_id` (UUID NOT), `chunk_index` (INTEGER NOT), `row_index` (INTEGER NOT), `entity_id` (BIGINT NULL), `idempotency_key` (VARCHAR(128) NOT), `status` (VARCHAR(20) NOT), `previous_state` (JSONB NULL), `proposed_values` (JSONB NOT), `result_state` (JSONB NULL), `error_reason` (TEXT NULL), `processed_at` (TIMESTAMPTZ NULL) |
-| `chatbot.chat_message` | `id` (BIGSERIAL PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `role` (VARCHAR(20) NOT), `content` (TEXT NOT), `tool_events` (JSONB NOT), `structured` (JSONB NOT), `hitl_id` (UUID NULL), `created_at` (TIMESTAMPTZ NOT), `sequence` (INTEGER NOT) |
+| `chatbot.chat_message` | `id` (BIGSERIAL PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `role` (VARCHAR(20) NOT), `content` (TEXT NOT), `tool_events` (JSONB NOT), `structured` (JSONB NOT), `hitl_id` (UUID NULL), `created_at` (TIMESTAMPTZ NOT), `sequence` (INTEGER NOT), `parent_message_id` (BIGINT), `branch_id` (VARCHAR(64)), `superseded` (BOOLEAN) |
 | `chatbot.chat_thread` | `id` (VARCHAR(128) PRIMARY), `user_id` (BIGINT NOT), `active_role` (VARCHAR(20) NOT), `title` (VARCHAR(200) NULL), `last_message_preview` (VARCHAR(240) NULL), `message_count` (INTEGER NOT), `archived` (BOOLEAN NOT), `created_at` (TIMESTAMPTZ NOT), `updated_at` (TIMESTAMPTZ NOT), `version` (BIGINT) |
 | `chatbot.checkpoint_blobs` | `thread_id` (TEXT NOT), `checkpoint_ns` (TEXT NOT), `channel` (TEXT NOT), `version` (TEXT NOT), `type` (TEXT NOT), `blob` (BYTEA) |
 | `chatbot.checkpoint_migrations` | `v` (INTEGER PRIMARY) |
@@ -1117,7 +1128,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `chatbot.conversation_message` | `message_id` (BIGSERIAL PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `role` (VARCHAR(20) NOT), `content` (TEXT NOT), `tool_events` (JSONB NOT), `cards` (JSONB NOT), `hitl_id` (UUID NULL), `created_at` (TIMESTAMPTZ NOT) |
 | `chatbot.conversation_thread` | `thread_id` (VARCHAR(128) PRIMARY), `user_id` (BIGINT NOT), `active_role` (VARCHAR(20) NOT), `title` (VARCHAR(200) NULL), `created_at` (TIMESTAMPTZ NOT), `updated_at` (TIMESTAMPTZ NOT) |
 | `chatbot.email_cohort_sync_log` | `sync_log_id` (BIGSERIAL PRIMARY), `email_id` (BIGINT NOT), `coach_user_id` (BIGINT NOT), `cohort_id` (BIGINT NULL), `cohort_code` (VARCHAR(30) NULL), `fingerprint` (VARCHAR(64) NULL), `outcome` (VARCHAR(30) NOT), `details` (JSONB NOT), `processed_at` (TIMESTAMPTZ NOT) |
-| `chatbot.hitl_request` | `hitl_id` (UUID PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `actor_role` (VARCHAR(20) NOT), `action_name` (VARCHAR(80) NOT), `tool_name` (VARCHAR(100) NOT), `tool_args` (JSONB NOT), `target_ids` (JSONB NOT), `consequence_summary` (TEXT NOT), `status` (VARCHAR(20) NOT), `decision_result` (JSONB NULL), `expires_at` (TIMESTAMPTZ NOT), `decided_at` (TIMESTAMPTZ NULL), `created_at` (TIMESTAMPTZ NOT), `payload_hash` (VARCHAR(64)) |
+| `chatbot.hitl_request` | `hitl_id` (UUID PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `actor_role` (VARCHAR(20) NOT), `action_name` (VARCHAR(80) NOT), `tool_name` (VARCHAR(100) NOT), `tool_args` (JSONB NOT), `target_ids` (JSONB NOT), `consequence_summary` (TEXT NOT), `status` (VARCHAR(20) NOT), `decision_result` (JSONB NULL), `expires_at` (TIMESTAMPTZ NOT), `decided_at` (TIMESTAMPTZ NULL), `created_at` (TIMESTAMPTZ NOT), `payload_hash` (VARCHAR(64)), `metadata` (JSONB) |
 | `chatbot.idempotency_key` | `id` (BIGSERIAL PRIMARY), `user_id` (BIGINT NOT), `endpoint` (VARCHAR(120) NOT), `key` (VARCHAR(128) NOT), `request_hash` (VARCHAR(64) NOT), `status` (VARCHAR(20) NOT), `response_status` (INTEGER NULL), `stored_response` (JSONB NULL), `expires_at` (TIMESTAMPTZ NOT), `created_at` (TIMESTAMPTZ NOT) |
 | `chatbot.password_reset_token` | `token_id` (BIGSERIAL PRIMARY), `user_id` (BIGINT NOT), `token_hash` (VARCHAR(64) NOT), `kind` (VARCHAR(20) NOT), `expires_at` (TIMESTAMPTZ NOT), `used_at` (TIMESTAMPTZ NULL), `created_by` (BIGINT NULL), `created_at` (TIMESTAMPTZ NOT) |
 | `chatbot.record_snapshot` | `snapshot_id` (UUID PRIMARY), `thread_id` (VARCHAR(128) NOT), `user_id` (BIGINT NOT), `actor_role` (VARCHAR(20) NOT), `entity` (VARCHAR(20) NOT), `filters` (JSONB NOT), `filter_summary` (TEXT NOT), `definition_used` (TEXT NOT), `total_count` (INTEGER NOT), `content_hash` (VARCHAR(64) NOT), `record_ids` (BIGINT[] NOT), `sample_rows` (JSONB NOT), `data_quality` (JSONB NOT), `created_at` (TIMESTAMPTZ NOT), `expires_at` (TIMESTAMPTZ NOT) |
@@ -1189,9 +1200,9 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 
 | Role | Permission Count | Permissions |
 | --- | --- | --- |
-| `ADMIN` | 38 | `allocation:explain`, `allocation:override_trainer`, `allocation:reallocate`, `allocation:run`, `audit:read`, `bulk:propose`, `bulk:read`, `bulk:select`, `coach:read`, `cohort:bulk_delete`, `cohort:bulk_update`, `cohort:change_status`, `cohort:create`, `cohort:delete`, `cohort:override_status`, `cohort:read`, `cohort:update`, `email:check_duplicate`, `email:send_simulated`, `notification:create`, `notification:delete`, `notification:mark_read`, `notification:read`, `report:allocation`, `report:dashboard`, `trainer:availability`, `trainer:bulk_update`, `trainer:capacity`, `trainer:create`, `trainer:delete`, `trainer:eligibility`, `trainer:read`, `user:create`, `user:delete`, `user:read`, `user:reset_password`, `user:update`, `utility:date` |
+| `ADMIN` | 41 | `allocation:explain`, `allocation:override_trainer`, `allocation:reallocate`, `allocation:run`, `audit:read`, `bulk:propose`, `bulk:read`, `bulk:select`, `coach:read`, `cohort:bulk_delete`, `cohort:bulk_update`, `cohort:change_status`, `cohort:create`, `cohort:delete`, `cohort:override_status`, `cohort:read`, `cohort:restore`, `cohort:update`, `email:check_duplicate`, `email:send_simulated`, `notification:create`, `notification:delete`, `notification:mark_read`, `notification:read`, `report:allocation`, `report:dashboard`, `trainer:availability`, `trainer:bulk_update`, `trainer:capacity`, `trainer:create`, `trainer:delete`, `trainer:eligibility`, `trainer:hard_delete`, `trainer:read`, `trainer:restore`, `user:create`, `user:delete`, `user:read`, `user:reset_password`, `user:update`, `utility:date` |
 | `COACH` | 24 | `allocation:explain`, `allocation:reallocate`, `allocation:run`, `bulk:propose`, `bulk:read`, `bulk:select`, `coach:read`, `cohort:bulk_update`, `cohort:change_status`, `cohort:create`, `cohort:read`, `cohort:update`, `email:check_duplicate`, `email:list_unprocessed`, `email:record_sync`, `email:sync`, `notification:mark_read`, `notification:read`, `report:allocation`, `report:dashboard`, `trainer:capacity`, `trainer:eligibility`, `trainer:read`, `utility:date` |
-| `TRAINER` | 13 | `allocation:explain`, `bulk:propose`, `bulk:read`, `bulk:select`, `coach:read`, `cohort:read`, `notification:mark_read`, `notification:read`, `report:allocation`, `report:dashboard`, `trainer:capacity`, `trainer:read`, `utility:date` |
+| `TRAINER` | 10 | `allocation:explain`, `coach:read`, `cohort:read`, `notification:mark_read`, `notification:read`, `report:allocation`, `report:dashboard`, `trainer:capacity`, `trainer:read`, `utility:date` |
 
 ### B.7 Direct Dependencies
 

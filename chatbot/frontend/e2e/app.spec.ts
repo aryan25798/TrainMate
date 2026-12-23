@@ -44,6 +44,13 @@ async function installApiRoutes(page: import('@playwright/test').Page) {
         body: JSON.stringify({ unread_count: 2 }),
       });
     }
+    if (path === '/api/agent/suggestions') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ suggestions: ['Show my active cohorts', 'Find available trainers'] }),
+      });
+    }
     if (path === '/api/agent/threads') {
       return route.fulfill({
         status: 200,
@@ -262,10 +269,11 @@ test('Two-section login, welcome screen, chat turn, sidebar collapse, HITL, emai
   await page.getByRole('button', { name: 'Toggle insights panel' }).click();
   await expect(page.getByText('Quick Insights')).toBeVisible();
 
-  // 3. Send prompt from composer -> chat turn + structured cohort table
+  // 3. Send prompt from composer -> chat turn + structured cohort table (single header, no reload)
+  await expect(page.locator('.chat-panel-header')).toHaveCount(1);
   await page.getByLabel('Message', { exact: true }).fill('Show active cohorts');
   await page.getByRole('button', { name: 'Send message' }).click();
-  await expect(page.getByText('Completed 1 operation')).toBeVisible();
+  await expect(page.getByText('Searched cohorts').first()).toBeVisible();
   await expect(page.getByText('Rahul Kumar').first()).toBeVisible();
 
   // 4. HITL confirmation flow

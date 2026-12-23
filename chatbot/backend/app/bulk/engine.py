@@ -18,6 +18,7 @@ from app.config import Settings
 from app.db import audit_repo, bulk_repo, cohort_repo, notification_repo, snapshot_repo, trainer_repo, user_repo
 from app.db.pool import DatabaseManager
 from app.db.transactions import rls_transaction, savepoint
+from app.guardrail.policy import check_bulk_permission
 from app.mcp_server.tx_helpers import row_to_cohort_input, row_to_trainer_input, serialize_row
 from app.observability.logging import get_logger
 
@@ -168,18 +169,9 @@ def max_rows_for_role(caller: CallerContext, settings: Settings) -> int:
 
 
 def check_bulk_role_access(caller: CallerContext, entity: str, operation: str | None = None) -> None:
-    if caller.role == Role.TRAINER:
-        raise BulkValidationError("FORBIDDEN", "Trainers cannot run bulk selection or modification operations.")
-    if caller.role == Role.COACH:
-        if entity == "trainer":
-            raise BulkValidationError(
-                "FORBIDDEN",
-                "Coaches cannot select or modify trainer records in bulk.",
-            )
-        if operation == "hard_delete":
-            raise BulkValidationError("FORBIDDEN", "Hard delete is restricted to Administrators only.")
-        if operation == "create_trainers":
-            raise BulkValidationError("FORBIDDEN", "Only Administrators can create trainers.")
+    decision = check_bulk_permission(caller, entity, operation)
+    if not decision.allowed:
+        raise BulkValidationError("FORBIDDEN", decision.reason)
 
 
 async def select_records_and_snapshot(
@@ -223,12 +215,12 @@ async def select_records_and_snapshot(
             conn,
             caller,
             after_id=after_id,
-            limit=min(max(page_size, 1), 100),
+            limit=min(max(page_size, 1), 25),
             offset=0,
             **norm,
         )
         sample_rows = [serialize_row(r) for r in page_rows]
-        if page_rows and len(page_rows) >= min(max(page_size, 1), 100):
+        if page_rows and len(page_rows) >= min(max(page_size, 1), 25):
             last_id = int(page_rows[-1]["trainer_id"])
             if (after_id is None and total_count > len(page_rows)) or (
                 after_id is not None and len(page_rows) == page_size
@@ -279,12 +271,12 @@ async def select_records_and_snapshot(
             conn,
             caller,
             after_id=after_id,
-            limit=min(max(page_size, 1), 100),
+            limit=min(max(page_size, 1), 25),
             offset=0,
             **norm,
         )
         sample_rows = [serialize_row(r) for r in page_rows]
-        if page_rows and len(page_rows) >= min(max(page_size, 1), 100) and total_count > len(page_rows):
+        if page_rows and len(page_rows) >= min(max(page_size, 1), 25) and total_count > len(page_rows):
             next_cursor = str(int(page_rows[-1]["cohort_id"]))
         meta_rows = await cohort_repo.select_cohort_meta_filtered(conn, caller, max_rows=50000, **norm)
         meta_tuples = [
@@ -430,6 +422,13 @@ async def build_bulk_proposal(
 
     check_bulk_role_access(caller, entity, operation)
 
+    # Section 7.2 / Failure 17: hard_delete NEVER runs in the chat path
+    if operation == "hard_delete":
+        raise BulkValidationError(
+            "FORBIDDEN",
+            "Permanent hard delete is only available in the Admin Console after soft-deleting a record.",
+        )
+
     max_rows = max_rows_for_role(caller, settings)
     values = dict(args.get("values") or {})
     rows_input = list(args.get("rows") or [])
@@ -458,22 +457,30 @@ async def build_bulk_proposal(
             )
         preview_rows: list[dict[str, str]] = []
         rejected: list[dict[str, Any]] = []
+        valid_rows: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
         for idx, r in enumerate(rows_input):
+            row_num = idx + 1
+            reason_err: str | None = None
             if operation == "create_trainers":
                 missing = [
                     k for k in ("name", "email", "skill_set", "available_from", "available_till") if not r.get(k)
                 ]
                 if missing:
-                    rejected.append({"row_index": idx, "reason": f"Missing required fields: {', '.join(missing)}"})
-                elif len(preview_rows) < 20:
-                    preview_rows.append(
-                        {
-                            "target": str(r.get("name", f"Row {idx + 1}")),
-                            "field": "create_trainer",
-                            "old_value": "—",
-                            "new_value": f"{r.get('email')} · {r.get('skill_set')}",
-                        }
-                    )
+                    reason_err = f"Missing required fields: {', '.join(missing)}"
+                else:
+                    email_norm = str(r["email"]).strip().lower()
+                    if "@" not in email_norm:
+                        reason_err = f"Invalid email '{r['email']}'"
+                    elif email_norm in seen_keys:
+                        reason_err = f"Duplicate email '{r['email']}' in batch"
+                    else:
+                        d_from = _parse_date(r.get("available_from"))
+                        d_till = _parse_date(r.get("available_till"))
+                        if not d_from or not d_till or d_till < d_from:
+                            reason_err = "Invalid available_from / available_till dates"
+                        else:
+                            seen_keys.add(email_norm)
             else:
                 missing = [
                     k
@@ -490,17 +497,49 @@ async def build_bulk_proposal(
                     if not r.get(k)
                 ]
                 if missing:
-                    rejected.append({"row_index": idx, "reason": f"Missing required fields: {', '.join(missing)}"})
-                elif len(preview_rows) < 20:
-                    preview_rows.append(
-                        {
-                            "target": str(r.get("cohort_code", f"Row {idx + 1}")),
-                            "field": "create_cohort",
-                            "old_value": "—",
-                            "new_value": f"{r.get('required_skill')} · {r.get('start_date')} to {r.get('end_date')}",
-                        }
-                    )
-        warnings = [f"{len(rejected)} row(s) rejected due to validation errors."] if rejected else []
+                    reason_err = f"Missing required fields: {', '.join(missing)}"
+                else:
+                    code_norm = str(r["cohort_code"]).strip().upper()
+                    if code_norm in seen_keys:
+                        reason_err = f"Duplicate cohort_code '{r['cohort_code']}' in batch"
+                    else:
+                        s_dt = _parse_date(r.get("start_date"))
+                        e_dt = _parse_date(r.get("end_date"))
+                        t_cnt = int(r.get("trainee_count") or 0)
+                        if not s_dt or not e_dt or e_dt < s_dt:
+                            reason_err = "Invalid start_date / end_date (end_date must be >= start_date)"
+                        elif t_cnt <= 0:
+                            reason_err = "trainee_count must be > 0"
+                        else:
+                            seen_keys.add(code_norm)
+            if reason_err:
+                rejected.append({"row_number": row_num, "row_index": idx, "reason": reason_err})
+            else:
+                valid_rows.append(r)
+                if len(preview_rows) < 20:
+                    if operation == "create_trainers":
+                        preview_rows.append(
+                            {
+                                "target": str(r.get("name", f"Row {row_num}")),
+                                "field": "create_trainer",
+                                "old_value": "—",
+                                "new_value": f"{r.get('email')} · {r.get('skill_set')}",
+                            }
+                        )
+                    else:
+                        preview_rows.append(
+                            {
+                                "target": str(r.get("cohort_code", f"Row {row_num}")),
+                                "field": "create_cohort",
+                                "old_value": "—",
+                                "new_value": (
+                                    f"{r.get('required_skill')} · {r.get('start_date')} to {r.get('end_date')}"
+                                ),
+                            }
+                        )
+        warnings = (
+            [f"{len(rejected)} invalid row(s) found. Select 'Run valid rows only' to proceed."] if rejected else []
+        )
         payload = {
             "operation": operation,
             "entity": entity,
@@ -511,8 +550,9 @@ async def build_bulk_proposal(
             "action_name": f"Bulk {operation.replace('_', ' ').title()}",
             "target_ids": [f"{entity}:batch:{len(rows_input)}"],
             "consequence_summary": (
-                f"Create {len(rows_input)} {entity}(s) in chunks of {settings.bulk_chunk_size}."
-                + (f" ({len(rejected)} invalid row(s) will be skipped with reasons.)" if rejected else "")
+                f"Create {len(valid_rows)} valid {entity}(s) out of {len(rows_input)} staged row(s) "
+                f"in chunks of {settings.bulk_chunk_size}."
+                + (f" ({len(rejected)} invalid row(s) listed below.)" if rejected else "")
             ),
             "warnings": warnings,
             "preview_rows": preview_rows,
@@ -522,6 +562,12 @@ async def build_bulk_proposal(
             "payload_hash": snapshot_repo.compute_payload_hash(payload),
             "blocked_count": len(rejected),
             "batch_info": None,
+            "metadata": {
+                "staged_operation": "create",
+                "valid_count": len(valid_rows),
+                "invalid_count": len(rejected),
+                "invalid_rows": rejected[:50],
+            },
         }
 
     # All non-create operations require a snapshot_id
@@ -844,6 +890,13 @@ async def build_bulk_proposal(
     if reason:
         consequence += f" Reason: {reason}."
 
+    # Section 4.4 / Failure 6: compute scope_total_count so card flags silent narrowing in red
+    scope_total_count: int | None = None
+    if entity == "trainer":
+        scope_total_count = await trainer_repo.count_trainers_filtered(conn, caller)
+    elif entity == "cohort":
+        scope_total_count = await cohort_repo.count_cohorts_filtered(conn, caller)
+
     canonical_payload = {
         "operation": operation,
         "entity": entity,
@@ -868,6 +921,10 @@ async def build_bulk_proposal(
         "payload_hash": snapshot_repo.compute_payload_hash(canonical_payload),
         "blocked_count": blocked_count,
         "batch_info": batch_info,
+        "metadata": {
+            "staged_operation": operation,
+            "scope_total_count": scope_total_count,
+        },
     }
 
 
@@ -1166,7 +1223,11 @@ class BulkJobEngine:
                             end_date=e_date,
                             location=str(vals["location"]),
                             vertical=str(vals.get("vertical") or "General"),
-                            coach_user_id=caller.user_id,
+                            coach_user_id=(
+                                caller.user_id
+                                if caller.role == Role.COACH
+                                else (int(vals["coach_user_id"]) if vals.get("coach_user_id") is not None else None)
+                            ),
                             updated_by=caller.user_id,
                         )
                         await bulk_repo.mark_item_result(

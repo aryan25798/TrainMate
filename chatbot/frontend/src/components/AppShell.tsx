@@ -155,6 +155,7 @@ export function AppShell({ children }: AppShellProps) {
   if (!user) return <>{children}</>;
 
   const unreadCount = unreadQuery.data?.unread_count ?? 0;
+  const isChatRoute = location.pathname === '/' || location.pathname.startsWith('/chat');
   const activeThreadParam = location.pathname.startsWith('/chat/')
     ? decodeURIComponent(location.pathname.slice('/chat/'.length))
     : new URLSearchParams(location.search).get('thread');
@@ -474,7 +475,7 @@ export function AppShell({ children }: AppShellProps) {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                   {threads.map((t) => {
-                    const isActive = location.pathname === '/' && activeThreadParam === t.thread_id;
+                    const isActive = isChatRoute && activeThreadParam === t.thread_id;
                     return (
                       <button
                         key={t.thread_id}
@@ -484,7 +485,7 @@ export function AppShell({ children }: AppShellProps) {
                           void queryClient.prefetchQuery({
                             queryKey: ['history', t.thread_id],
                             queryFn: ({ signal }) =>
-                              fetchHistory(t.thread_id, { limit: 30, signal }),
+                              fetchHistory(t.thread_id, { limit: 50, signal }),
                             staleTime: 30_000,
                           });
                         }}
@@ -492,7 +493,7 @@ export function AppShell({ children }: AppShellProps) {
                           void queryClient.prefetchQuery({
                             queryKey: ['history', t.thread_id],
                             queryFn: ({ signal }) =>
-                              fetchHistory(t.thread_id, { limit: 30, signal }),
+                              fetchHistory(t.thread_id, { limit: 50, signal }),
                             staleTime: 30_000,
                           });
                         }}
@@ -592,6 +593,26 @@ export function AppShell({ children }: AppShellProps) {
                   type="button"
                   role="menuitem"
                   className="btn"
+                  style={{
+                    width: '100%',
+                    minHeight: '36px',
+                    justifyContent: 'flex-start',
+                    marginBottom: '6px',
+                  }}
+                  onClick={toggleTheme}
+                >
+                  {theme === 'light' ? (
+                    <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span>{theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="btn"
                   style={{ width: '100%', minHeight: '36px', justifyContent: 'flex-start' }}
                   onClick={() => {
                     setProfileMenuOpen(false);
@@ -659,40 +680,13 @@ export function AppShell({ children }: AppShellProps) {
                   </div>
                 ) : null}
               </button>
-
-              {!isCollapsedDesktop ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ width: '44px', padding: 0, flexShrink: 0 }}
-                  onClick={() => void logout()}
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut size={16} strokeWidth={1.75} />
-                </button>
-              ) : null}
             </div>
-
-            {isCollapsedDesktop ? (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ width: '44px', padding: 0 }}
-                onClick={() => void logout()}
-                data-tooltip="Sign out"
-                title="Sign out"
-                aria-label="Sign out"
-              >
-                <LogOut size={16} strokeWidth={1.75} />
-              </button>
-            ) : null}
           </div>
         </aside>
 
-        {/* Main Column: Secondary Route Header + Full-Height Content */}
+        {/* Main Column: Single Header on Secondary Routes Only (Zero Duplicate Bars) */}
         <div className="workspace-column">
-          {location.pathname !== '/' ? (
+          {!isChatRoute ? (
             <header className="chat-header">
               <div
                 style={{
@@ -713,62 +707,33 @@ export function AppShell({ children }: AppShellProps) {
                 </button>
 
                 <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', whiteSpace: 'nowrap' }}>
-                  TrainMate Operations
+                  {navItems.find((n) => location.pathname.startsWith(n.to) && n.to !== '/')
+                    ?.label ?? 'Operations'}
                 </span>
 
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    fontSize: 'var(--text-xs)',
-                    color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
-                    paddingLeft: 'var(--space-2)',
-                  }}
-                >
+                {!online ? (
                   <span
-                    aria-hidden="true"
                     style={{
-                      width: '7px',
-                      height: '7px',
-                      borderRadius: '50%',
-                      background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: 'var(--text-xs)',
+                      color: 'var(--status-warning-fg)',
+                      paddingLeft: 'var(--space-2)',
                     }}
-                  />
-                  <span>{online ? 'Online' : 'Offline'}</span>
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                <span
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '3px 9px',
-                    borderRadius: '999px',
-                    background: 'var(--glass-secondary)',
-                    border: '1px solid var(--glass-border)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  {user.role}
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={theme === 'dark'}
-                  className="theme-pill-switch"
-                  onClick={toggleTheme}
-                  title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-                  aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-                >
-                  {theme === 'light' ? (
-                    <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
-                  ) : (
-                    <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
-                  )}
-                  <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
-                </button>
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        background: 'var(--status-warning-fg)',
+                      }}
+                    />
+                    <span>Offline</span>
+                  </span>
+                ) : null}
               </div>
             </header>
           ) : null}

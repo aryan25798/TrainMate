@@ -279,6 +279,7 @@ export async function streamChatTurn(
     threadId: string;
     message: string;
     idempotencyKey: string;
+    editedMessageId?: number;
     signal?: AbortSignal;
     onStatus?: (status: 'waking' | 'reconnecting' | 'offline' | 'connected') => void;
   },
@@ -318,7 +319,11 @@ export async function streamChatTurn(
           ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}),
           ...(usedToken ? { Authorization: `Bearer ${usedToken}` } : {}),
         },
-        body: JSON.stringify({ thread_id: params.threadId, message: params.message }),
+        body: JSON.stringify({
+          thread_id: params.threadId,
+          message: params.message,
+          ...(params.editedMessageId ? { edited_message_id: params.editedMessageId } : {}),
+        }),
       });
     } catch (err) {
       if (params.signal?.aborted || Date.now() >= deadline) {
@@ -490,16 +495,42 @@ export async function confirmHitlRequest(body: {
   hitl_id: string;
   thread_id: string;
   decision: 'APPROVE' | 'REJECT';
+  proceed_valid_only?: boolean;
+  confirmed_mismatch?: boolean;
+  apply_to_linked_record?: boolean;
 }): Promise<{
   hitl_id: string;
   status: string;
   idempotent_replay: boolean;
   confirmation_message?: string;
+  reason_code?: string | null;
+  failed_step?: string | null;
+  retryable?: boolean;
   result: unknown;
 }> {
   return apiFetch('/api/agent/confirm', {
     method: 'POST',
     body: JSON.stringify(body),
+  });
+}
+
+export async function fetchSuggestions(): Promise<{ suggestions: string[] }> {
+  return apiFetch('/api/agent/suggestions');
+}
+
+export async function restoreTrainerAdmin(
+  trainerId: number,
+): Promise<{ restored: boolean; trainer: Record<string, unknown> }> {
+  return apiFetch(`/api/trainers/${trainerId}/restore`, { method: 'POST', body: '{}' });
+}
+
+export async function hardDeleteTrainerAdmin(
+  trainerId: number,
+  confirmName: string,
+): Promise<{ hard_deleted: boolean; trainer_id: number }> {
+  return apiFetch(`/api/trainers/${trainerId}/hard-delete`, {
+    method: 'POST',
+    body: JSON.stringify({ confirm_name: confirmName }),
   });
 }
 

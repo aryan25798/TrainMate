@@ -201,6 +201,7 @@ async def test_bulk_proposal_enforces_unfiltered_scope_and_split_limit() -> None
     with (
         patch("app.bulk.engine.snapshot_repo.get_snapshot", return_value=zero_snap),
         patch("app.bulk.engine.verify_snapshot_freshness", return_value=(True, 0, "hash0")),
+        patch("app.bulk.engine.trainer_repo.count_trainers_filtered", return_value=0),
     ):
         prop = await build_bulk_proposal(
             conn,

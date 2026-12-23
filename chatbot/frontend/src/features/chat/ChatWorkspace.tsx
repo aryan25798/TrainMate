@@ -6,12 +6,10 @@ import {
   Check,
   Copy,
   Menu,
-  Moon,
   PanelRight,
   Plus,
   RotateCcw,
   Square,
-  Sun,
 } from 'lucide-react';
 import {
   memo,
@@ -32,15 +30,21 @@ import { CohortResultList } from '../../components/CohortResultList';
 import { ConfirmationCard } from '../../components/ConfirmationCard';
 import { InsightsPanel } from '../../components/InsightsPanel';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { ResultTable } from '../../components/ResultTable';
 import { ScoreBreakdownCard } from '../../components/ScoreBreakdownCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { ToolActivity } from '../../components/ToolActivity';
 import { TrainerCard } from '../../components/TrainerCard';
 import { TrainMateLogo } from '../../components/TrainMateLogo';
-import { confirmHitlRequest, fetchHistory, fetchThreadState, streamChatTurn } from '../../lib/api';
+import {
+  confirmHitlRequest,
+  fetchHistory,
+  fetchSuggestions,
+  fetchThreadState,
+  streamChatTurn,
+} from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { useShell } from '../../lib/shellContext';
-import { useTheme } from '../../lib/themeContext';
 import type {
   BulkJobStatus,
   CardData,
@@ -130,7 +134,16 @@ interface ChatMessageRowProps {
   isCopied: boolean;
   onCopy: (id: string, text: string) => void;
   renderCard: (card: CardData, idx: number) => ReactNode;
-  onConfirm: (hitlId: string, tid: string, decision: 'APPROVE' | 'REJECT') => Promise<void>;
+  onConfirm: (
+    hitlId: string,
+    tid: string,
+    decision: 'APPROVE' | 'REJECT',
+    opts?: {
+      proceed_valid_only?: boolean;
+      confirmed_mismatch?: boolean;
+      apply_to_linked_record?: boolean;
+    },
+  ) => Promise<void>;
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
@@ -151,17 +164,17 @@ const ChatMessageRow = memo(function ChatMessageRow({
       <div className="msg-row-user" data-testid="chat-message-row">
         <div className="msg-bubble-user">
           <div>{msg.content}</div>
-          {ts ? (
+          {ts || msg.status === 'sending' || msg.status === 'failed' ? (
             <div
               className="num"
               style={{
                 fontSize: '11px',
-                color: 'var(--ink-muted)',
+                color: msg.status === 'failed' ? 'var(--status-danger-fg)' : 'var(--ink-muted)',
                 textAlign: 'right',
                 marginTop: '4px',
               }}
             >
-              {ts}
+              {msg.status === 'failed' ? 'Not sent' : msg.status === 'sending' ? 'Sending...' : ts}
             </div>
           ) : null}
         </div>
@@ -315,7 +328,6 @@ const ChatMessageRow = memo(function ChatMessageRow({
 export default function ChatWorkspace() {
   const { user } = useAuth();
   const { openMobileSidebar, online } = useShell();
-  const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { threadId: paramThread } = useParams<{ threadId?: string }>();
@@ -407,6 +419,7 @@ export default function ChatWorkspace() {
   const isLocalNewRef = useRef<boolean>(isLocalNewThread);
   const threadVersionRef = useRef<number | null>(null);
   const lastSequenceRef = useRef<number>(0);
+  const lastAppliedHistoryAtRef = useRef<number>(0);
   const tokenBufferRef = useRef<string>('');
   const rafIdRef = useRef<number | null>(null);
   const nearBottomRef = useRef(true);
@@ -449,6 +462,7 @@ export default function ChatWorkspace() {
       setActiveBulkJobs([]);
       threadVersionRef.current = null;
       lastSequenceRef.current = 0;
+      lastAppliedHistoryAtRef.current = 0;
       setStreamError(null);
       setOldestCursor(null);
       setHasOlder(false);
@@ -474,6 +488,7 @@ export default function ChatWorkspace() {
     setActiveBulkJobs([]);
     threadVersionRef.current = null;
     lastSequenceRef.current = 0;
+    lastAppliedHistoryAtRef.current = 0;
     setStreamError(null);
     setLastFailedSend(null);
     setOldestCursor(null);
@@ -488,13 +503,22 @@ export default function ChatWorkspace() {
   const historyQuery = useQuery({
     queryKey: ['history', threadId],
     queryFn: ({ signal }) => fetchHistory(threadId, { limit: 50, signal }),
-    enabled: Boolean(user) && Boolean(threadId) && !isLocalNewThread,
+    enabled: Boolean(user) && Boolean(threadId) && !isLocalNewThread && !streaming,
     staleTime: 30_000,
   });
 
+  const suggestionsQuery = useQuery({
+    queryKey: ['agent-suggestions', user?.role],
+    queryFn: fetchSuggestions,
+    enabled: Boolean(user) && messages.length === 0,
+    staleTime: 60_000,
+  });
+
   useEffect(() => {
-    if (!historyQuery.data || isLocalNewThread) return;
+    if (!historyQuery.data || isLocalNewThread || streaming) return;
     if (historyQuery.data.thread_id && historyQuery.data.thread_id !== threadId) return;
+    if (historyQuery.dataUpdatedAt <= lastAppliedHistoryAtRef.current) return;
+    lastAppliedHistoryAtRef.current = historyQuery.dataUpdatedAt;
     const mapped = mapHistoryMessages(threadId, historyQuery.data.messages);
     let maxSeq = 0;
     for (const m of historyQuery.data.messages) {
@@ -523,7 +547,7 @@ export default function ChatWorkspace() {
     setOldestCursor(historyQuery.data.next_cursor ?? null);
     setHasOlder(Boolean(historyQuery.data.has_more));
     setLoadOlderError(null);
-  }, [historyQuery.data, threadId, isLocalNewThread]);
+  }, [historyQuery.data, historyQuery.dataUpdatedAt, threadId, isLocalNewThread, streaming]);
 
   // Multi-tab sync (Section 11.4): poll thread version every 4s while visible and idle
   useEffect(() => {
@@ -670,9 +694,8 @@ export default function ChatWorkspace() {
       setStreamError(null);
       setLastFailedSend(null);
       setConnectionStatus('idle');
-      if (isLocalNewRef.current) {
-        isLocalNewRef.current = false;
-        setIsLocalNewThread(false);
+      const wasLocalNew = isLocalNewRef.current;
+      if (wasLocalNew) {
         navigate(`/chat/${encodeURIComponent(activeThreadId)}`, { replace: true });
       }
       if (!existingKey) {
@@ -680,7 +703,7 @@ export default function ChatWorkspace() {
         removeDraft(activeThreadId);
         setMessages((prev) => [
           ...prev,
-          { id: userMsgId, role: 'user', content: trimmed },
+          { id: userMsgId, role: 'user', content: trimmed, status: 'sending' },
           { id: assistantMsgId, role: 'assistant', content: '', tool_events: [], cards: [] },
         ]);
       } else if (existingAssistantId) {
@@ -743,6 +766,7 @@ export default function ChatWorkspace() {
           },
           (eventName, data) => {
             if (activeThreadRef.current !== activeThreadId) return;
+            if (data.thread_id && String(data.thread_id) !== activeThreadRef.current) return;
 
             if (eventName === 'stream_reset') {
               if (rafIdRef.current !== null) {
@@ -763,6 +787,22 @@ export default function ChatWorkspace() {
             if (eventName === 'started') {
               window.clearTimeout(wakingTimer);
               setConnectionStatus('idle');
+              if (!existingKey) {
+                setMessages((prev) =>
+                  prev.map((msg) =>
+                    msg.id === userMsgId
+                      ? {
+                          ...msg,
+                          status: 'sent',
+                          server_id:
+                            typeof data.user_message_id === 'number'
+                              ? data.user_message_id
+                              : msg.server_id,
+                        }
+                      : msg,
+                  ),
+                );
+              }
               return;
             }
 
@@ -781,20 +821,32 @@ export default function ChatWorkspace() {
               }
               const leftover = tokenBufferRef.current;
               tokenBufferRef.current = '';
+              lastAppliedHistoryAtRef.current = Date.now();
+              if (isLocalNewRef.current) {
+                isLocalNewRef.current = false;
+                setIsLocalNewThread(false);
+              }
               setMessages((prev) =>
-                prev.map((msg) =>
-                  msg.id === assistantMsgId
-                    ? {
-                        ...msg,
-                        content: String(data.content ?? msg.content + leftover),
-                        tool_events:
-                          (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
-                        cards: (data.cards as CardData[] | undefined) ?? msg.cards,
-                        pending_hitl:
-                          (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
-                      }
-                    : msg,
-                ),
+                prev.map((msg) => {
+                  if (msg.id === userMsgId) {
+                    return { ...msg, status: 'sent' };
+                  }
+                  if (msg.id === assistantMsgId) {
+                    return {
+                      ...msg,
+                      server_id:
+                        typeof data.assistant_message_id === 'number'
+                          ? data.assistant_message_id
+                          : msg.server_id,
+                      content: String(data.content ?? msg.content + leftover),
+                      tool_events: (data.tool_events as ToolEvent[] | undefined) ?? msg.tool_events,
+                      cards: (data.cards as CardData[] | undefined) ?? msg.cards,
+                      pending_hitl:
+                        (data.pending_hitl as HITLRequest | null | undefined) ?? msg.pending_hitl,
+                    };
+                  }
+                  return msg;
+                }),
               );
               return;
             }
@@ -883,18 +935,22 @@ export default function ChatWorkspace() {
         } else if (activeThreadRef.current === activeThreadId) {
           const msgText = err instanceof Error ? err.message : 'Unable to reach server';
           setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantMsgId
-                ? {
-                    ...m,
-                    tool_events: (m.tool_events ?? []).map((ev) =>
-                      ev.status === 'running'
-                        ? { ...ev, status: 'error', ok: false, error: 'Connection interrupted' }
-                        : ev,
-                    ),
-                  }
-                : m,
-            ),
+            prev.map((m) => {
+              if (m.id === userMsgId && !existingKey) {
+                return { ...m, status: 'failed' };
+              }
+              if (m.id === assistantMsgId) {
+                return {
+                  ...m,
+                  tool_events: (m.tool_events ?? []).map((ev) =>
+                    ev.status === 'running'
+                      ? { ...ev, status: 'error', ok: false, error: 'Connection interrupted' }
+                      : ev,
+                  ),
+                };
+              }
+              return m;
+            }),
           );
           setStreamError(msgText);
           setLastFailedSend({ message: trimmed, key: idempotencyKey, assistantMsgId });
@@ -931,8 +987,22 @@ export default function ChatWorkspace() {
     abortRef.current?.abort();
   };
 
-  const handleConfirm = async (hitlId: string, tid: string, decision: 'APPROVE' | 'REJECT') => {
-    const res = await confirmHitlRequest({ hitl_id: hitlId, thread_id: tid, decision });
+  const handleConfirm = async (
+    hitlId: string,
+    tid: string,
+    decision: 'APPROVE' | 'REJECT',
+    opts?: {
+      proceed_valid_only?: boolean;
+      confirmed_mismatch?: boolean;
+      apply_to_linked_record?: boolean;
+    },
+  ) => {
+    const res = await confirmHitlRequest({
+      hitl_id: hitlId,
+      thread_id: tid,
+      decision,
+      ...opts,
+    });
     setMessages((prev) => {
       const updated = prev.map((m) =>
         m.pending_hitl?.hitl_id === hitlId
@@ -941,6 +1011,10 @@ export default function ChatWorkspace() {
               pending_hitl: {
                 ...m.pending_hitl,
                 status: res.status as HITLRequest['status'],
+                reason_code: res.reason_code ?? m.pending_hitl.reason_code,
+                failed_step: res.failed_step ?? m.pending_hitl.failed_step,
+                error_message:
+                  res.status === 'FAILED' ? (res.confirmation_message ?? 'Action failed') : null,
               },
             }
           : m,
@@ -979,6 +1053,20 @@ export default function ChatWorkspace() {
   };
 
   const renderCard = (card: CardData, idx: number) => {
+    if (card.type === 'result_table' && card.entity && Array.isArray(card.rows)) {
+      return (
+        <ResultTable
+          key={`rt-${idx}`}
+          entity={card.entity}
+          totalCount={Number(card.total_count ?? card.rows.length)}
+          initialRows={card.rows}
+          nextCursor={card.next_cursor}
+          snapshotId={card.snapshot_id}
+          filterSummary={card.filter_summary}
+          definitionUsed={card.definition_used}
+        />
+      );
+    }
     if (card.type === 'coach_selector' && Array.isArray(card.coaches)) {
       return (
         <CoachSelectorCard
@@ -1089,18 +1177,25 @@ export default function ChatWorkspace() {
               >
                 <Menu size={18} strokeWidth={1.75} />
               </button>
-              <TrainMateLogo compact size={26} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                <span className="truncate" style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>
-                  TrainMate
-                </span>
+              <span
+                className="truncate"
+                style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}
+                title={
+                  messages.find((m) => m.role === 'user')?.content?.slice(0, 80) ??
+                  'New conversation'
+                }
+              >
+                {messages.find((m) => m.role === 'user')?.content?.slice(0, 60) ??
+                  'New conversation'}
+              </span>
+              {!online || connectionStatus !== 'idle' ? (
                 <span
-                  className="hide-on-xs"
                   style={{
+                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: '5px',
                     fontSize: 'var(--text-xs)',
-                    color: online ? 'var(--status-success-fg)' : 'var(--status-warning-fg)',
+                    color: 'var(--status-warning-fg)',
                     flexShrink: 0,
                   }}
                 >
@@ -1110,12 +1205,18 @@ export default function ChatWorkspace() {
                       width: '6px',
                       height: '6px',
                       borderRadius: '50%',
-                      background: online ? 'var(--brand)' : 'var(--status-warning-fg)',
+                      background: 'var(--status-warning-fg)',
                     }}
                   />
-                  <span>{online ? 'Online' : 'Offline'}</span>
+                  <span>
+                    {!online
+                      ? 'Offline'
+                      : connectionStatus === 'reconnecting'
+                        ? 'Reconnecting'
+                        : 'Connecting'}
+                  </span>
                 </span>
-              </div>
+              ) : null}
             </div>
 
             <div
@@ -1128,13 +1229,12 @@ export default function ChatWorkspace() {
             >
               <button
                 type="button"
-                className="btn"
-                style={{ minHeight: '34px', padding: '0 10px', fontSize: 'var(--text-xs)' }}
+                className="btn btn-ghost mobile-menu-btn"
+                style={{ width: '40px', minHeight: '40px', padding: 0 }}
                 onClick={() => navigate(`/?new=${Date.now()}`)}
-                aria-label="New Chat"
+                aria-label="New conversation"
               >
-                <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                <span className="hide-on-mobile">New Chat</span>
+                <Plus size={16} strokeWidth={2} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -1151,39 +1251,6 @@ export default function ChatWorkspace() {
               >
                 <PanelRight size={14} strokeWidth={1.75} aria-hidden="true" />
                 <span className="hide-on-mobile">Insights</span>
-              </button>
-              {user ? (
-                <span
-                  className="hide-on-mobile"
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '3px 8px',
-                    borderRadius: '6px',
-                    background: 'var(--glass-secondary)',
-                    border: '1px solid var(--glass-border)',
-                    color: 'var(--ink-secondary)',
-                  }}
-                >
-                  {user.role}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={theme === 'dark'}
-                className="theme-pill-switch"
-                style={{ minHeight: '34px', padding: '0 10px' }}
-                onClick={toggleTheme}
-                title={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-                aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
-              >
-                {theme === 'light' ? (
-                  <Moon size={14} strokeWidth={1.75} aria-hidden="true" />
-                ) : (
-                  <Sun size={14} strokeWidth={1.75} aria-hidden="true" />
-                )}
-                <span className="hide-on-mobile">{theme === 'dark' ? 'Dark' : 'Light'}</span>
               </button>
             </div>
           </div>
@@ -1274,6 +1341,36 @@ export default function ChatWorkspace() {
                   >
                     What can I help with?
                   </h1>
+                  {(suggestionsQuery.data?.suggestions?.length ?? 0) > 0 ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'center',
+                        gap: '8px',
+                        marginTop: '6px',
+                      }}
+                    >
+                      {suggestionsQuery.data!.suggestions.slice(0, 4).map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          className="btn"
+                          style={{
+                            minHeight: '36px',
+                            padding: '0 12px',
+                            fontSize: 'var(--text-xs)',
+                            borderRadius: '8px',
+                            background: 'var(--glass-secondary)',
+                            borderColor: 'var(--glass-border)',
+                          }}
+                          onClick={() => void sendMessage(prompt)}
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                   <p
                     style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}
                   >

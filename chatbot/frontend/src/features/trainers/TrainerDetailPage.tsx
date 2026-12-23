@@ -4,7 +4,13 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { HitlModal } from '../../components/HitlModal';
 import { TrainerCard } from '../../components/TrainerCard';
-import { deleteTrainer, fetchTrainerDetail, updateTrainer } from '../../lib/api';
+import {
+  deleteTrainer,
+  fetchTrainerDetail,
+  hardDeleteTrainerAdmin,
+  restoreTrainerAdmin,
+  updateTrainer,
+} from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { hasPermission, type HITLRequest } from '../../lib/types';
 
@@ -19,6 +25,9 @@ export default function TrainerDetailPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [hardDeleteOpen, setHardDeleteOpen] = useState(false);
+  const [confirmName, setConfirmName] = useState('');
+  const [hardDeleteBusy, setHardDeleteBusy] = useState(false);
   const [editForm, setEditForm] = useState({
     skill_set: '',
     experience_years: 0,
@@ -36,6 +45,9 @@ export default function TrainerDetailPage() {
   const trainer = query.data?.trainer;
   const canUpdate = hasPermission(user, 'trainer:bulk_update');
   const canDelete = hasPermission(user, 'trainer:delete');
+  const canRestore = hasPermission(user, 'trainer:restore');
+  const canHardDelete = hasPermission(user, 'trainer:hard_delete');
+  const isSoftDeleted = Boolean((trainer as Record<string, unknown> | undefined)?.deleted_at);
 
   const handleEditSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -138,14 +150,50 @@ export default function TrainerDetailPage() {
                     <span>Edit Trainer</span>
                   </button>
                 ) : null}
-                {canDelete ? (
+                {canDelete && !isSoftDeleted ? (
                   <button
                     type="button"
                     className="btn btn-danger"
                     onClick={() => void handleDelete()}
                   >
                     <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Delete Trainer</span>
+                    <span>Soft Delete Trainer</span>
+                  </button>
+                ) : null}
+                {canRestore && isSoftDeleted ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={async () => {
+                      setActionError(null);
+                      try {
+                        await restoreTrainerAdmin(trainer.trainer_id);
+                        setActionInfo('Trainer restored.');
+                        await queryClient.invalidateQueries({
+                          queryKey: ['trainer-detail', idNum],
+                        });
+                        await queryClient.invalidateQueries({ queryKey: ['trainers'] });
+                      } catch (err) {
+                        setActionError(
+                          err instanceof Error ? err.message : 'Failed to restore trainer',
+                        );
+                      }
+                    }}
+                  >
+                    <span>Restore Trainer</span>
+                  </button>
+                ) : null}
+                {canHardDelete && isSoftDeleted ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => {
+                      setConfirmName('');
+                      setHardDeleteOpen(true);
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Permanent Delete</span>
                   </button>
                 ) : null}
               </div>
@@ -254,6 +302,89 @@ export default function TrainerDetailPage() {
               </button>
               <button type="submit" className="btn btn-primary">
                 Preview Update
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {hardDeleteOpen && trainer ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Permanent delete trainer"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 75,
+            background: 'rgba(4, 9, 17, 0.65)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 'var(--space-4)',
+          }}
+        >
+          <form
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 'var(--space-2)',
+            }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setActionError(null);
+              setHardDeleteBusy(true);
+              try {
+                await hardDeleteTrainerAdmin(trainer.trainer_id, confirmName);
+                setHardDeleteOpen(false);
+                await queryClient.invalidateQueries({ queryKey: ['trainers'] });
+                navigate('/trainers');
+              } catch (err) {
+                setActionError(
+                  err instanceof Error ? err.message : 'Permanent delete blocked by database',
+                );
+                setHardDeleteOpen(false);
+              } finally {
+                setHardDeleteBusy(false);
+              }
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: 'var(--text-md)', color: 'var(--status-danger-fg)' }}>
+              Permanently Delete {trainer.name}
+            </h2>
+            <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
+              This cannot be undone. Requires zero cohort history. Type{' '}
+              <strong>{trainer.name}</strong> to confirm.
+            </p>
+            <input
+              className="input"
+              required
+              aria-label="Confirm trainer name"
+              placeholder={trainer.name}
+              value={confirmName}
+              onChange={(e) => setConfirmName(e.target.value)}
+            />
+            <div
+              style={{
+                display: 'flex',
+                gap: 'var(--space-2)',
+                justifyContent: 'flex-end',
+                marginTop: 'var(--space-2)',
+              }}
+            >
+              <button type="button" className="btn" onClick={() => setHardDeleteOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="btn btn-danger"
+                disabled={hardDeleteBusy || confirmName.trim() !== trainer.name.trim()}
+              >
+                {hardDeleteBusy ? 'Deleting...' : 'Permanently Delete'}
               </button>
             </div>
           </form>

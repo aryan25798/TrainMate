@@ -40,7 +40,12 @@ TOOL_PERMISSIONS: dict[str, str] = {
     "create_trainer": "trainer:create",
     "update_trainers": "trainer:bulk_update",
     "delete_trainer": "trainer:delete",
+    "restore_trainer": "trainer:restore",
     "set_trainer_availability": "trainer:availability",
+    "restore_cohort": "cohort:restore",
+    "resolve_target": "trainer:read",
+    "read_back": "bulk:read",
+    "stage_bulk_write": "bulk:propose",
     # User tools
     "list_users": "user:read",
     "list_coaches": "coach:read",
@@ -76,7 +81,9 @@ COACH_ONLY_TOOLS: frozenset[str] = frozenset({"list_unprocessed_emails", "record
 _COACH_ONLY_PERMISSIONS: frozenset[str] = frozenset({"email:list_unprocessed", "email:record_sync", "email:sync"})
 
 # All permissions derived from TOOL_PERMISSIONS plus REST-only permissions
-ALL_PERMISSIONS: frozenset[str] = frozenset(TOOL_PERMISSIONS.values()) | frozenset({"email:sync"})
+ALL_PERMISSIONS: frozenset[str] = frozenset(TOOL_PERMISSIONS.values()) | frozenset(
+    {"email:sync", "trainer:hard_delete"}
+)
 
 ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: ALL_PERMISSIONS - _COACH_ONLY_PERMISSIONS,
@@ -120,9 +127,6 @@ ROLE_PERMISSIONS: dict[Role, frozenset[str]] = {
             "report:allocation",
             "utility:date",
             "coach:read",
-            "bulk:select",
-            "bulk:propose",
-            "bulk:read",
         }
     ),
 }
@@ -157,17 +161,57 @@ def assert_permission(caller: CallerContext, permission: str) -> None:
 
 
 def check_tool_role(caller: CallerContext, tool_name: str) -> PolicyDecision:
-    """Verify caller's verified JWT role is permitted to invoke tool_name."""
+    """Verify caller's verified JWT role is permitted to invoke tool_name (single permission source)."""
     permission = TOOL_PERMISSIONS.get(tool_name)
     if permission is None:
         return PolicyDecision(False, f"Unknown or unregistered tool '{tool_name}'")
     if not has_permission(caller, permission):
         return PolicyDecision(
             False,
-            f"Role {caller.role.value} is not authorized to perform '{tool_name}'",
+            f"Role {caller.role.value} lacks permission '{permission}' (required for '{tool_name}')",
         )
     if caller.role == Role.TRAINER and caller.trainer_id is None:
         return PolicyDecision(False, "Trainer profile is not linked to this user account")
+    return PolicyDecision(True, "Allowed")
+
+
+def check_bulk_permission(
+    caller: CallerContext,
+    entity: str,
+    operation: str | None = None,
+) -> PolicyDecision:
+    """Single shared permission check for bulk selection and mutations across chat, REST, and admin console."""
+    if caller.role == Role.ADMIN:
+        return PolicyDecision(True, "Allowed")
+    if operation == "hard_delete":
+        perm = "trainer:hard_delete" if entity == "trainer" else "cohort:delete"
+        return PolicyDecision(
+            False,
+            f"Role {caller.role.value} lacks permission '{perm}' (hard delete is restricted to Admin Console).",
+        )
+    if caller.role == Role.TRAINER:
+        return PolicyDecision(
+            False,
+            f"Role {caller.role.value} lacks permission 'bulk:select' (Trainers cannot run bulk operations).",
+        )
+    if caller.role == Role.COACH:
+        if entity == "trainer":
+            perm = "trainer:bulk_update" if operation else "trainer:bulk_read"
+            return PolicyDecision(
+                False,
+                f"Role COACH lacks permission '{perm}' (Coaches have no bulk write or deletion access to trainers).",
+            )
+        if operation == "create_trainers":
+            return PolicyDecision(
+                False,
+                "Role COACH lacks permission 'trainer:create' (only Administrators can create trainers).",
+            )
+    if operation == "restore":
+        perm = "trainer:restore" if entity == "trainer" else "cohort:restore"
+        if not has_permission(caller, perm):
+            return PolicyDecision(False, f"Role {caller.role.value} lacks permission '{perm}'.")
+    if not has_permission(caller, "bulk:select"):
+        return PolicyDecision(False, f"Role {caller.role.value} lacks permission 'bulk:select'.")
     return PolicyDecision(True, "Allowed")
 
 

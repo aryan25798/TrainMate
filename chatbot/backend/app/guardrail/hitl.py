@@ -15,6 +15,7 @@ class HITLProposal:
     consequence_summary: str
     warnings: list[str] = field(default_factory=list)
     preview_rows: list[dict[str, str]] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def requires_hitl(tool_name: str, args: dict[str, Any], current_state: dict[str, Any] | None = None) -> bool:
@@ -23,12 +24,15 @@ def requires_hitl(tool_name: str, args: dict[str, Any], current_state: dict[str,
         "delete_cohort",
         "delete_cohorts",
         "delete_trainer",
+        "restore_trainer",
+        "restore_cohort",
         "delete_user",
         "override_trainer",
         "set_trainer_availability",
         "update_trainers",
         "update_cohorts",
         "propose_bulk_change",
+        "stage_bulk_write",
     }:
         return True
     if tool_name == "change_cohort_status":
@@ -220,15 +224,31 @@ def build_hitl_proposal(
         trainer_id = args.get("trainer_id")
         name = info.get("trainer_name", f"Trainer #{trainer_id}")
         affected = list(info.get("affected_cohorts") or [])
-        parts = [f"Soft-delete trainer {name} (restorable)."]
+        linked_user = info.get("linked_user")
+        parts = [f"Soft-delete trainer {name} (#{trainer_id}, restorable)."]
         if affected:
             parts.append(f"Blocked while assigned to {len(affected)} open cohort(s) ({', '.join(affected)}).")
+        if linked_user:
+            parts.append(
+                f"Linked login account: {linked_user.get('email')} (unchanged unless you opt in on this card)."
+            )
+        meta: dict[str, Any] = {
+            "matched_name": str(name),
+            "staged_operation": "soft_delete",
+        }
+        if args.get("requested_name"):
+            meta["requested_name"] = str(args["requested_name"])
+        if info.get("requires_second_click"):
+            meta["requires_second_click"] = True
+        if linked_user:
+            meta["linked_user"] = linked_user
         return HITLProposal(
             action_name="Soft Delete Trainer",
             tool_name=tool_name,
             tool_args=dict(args),
             target_ids=[f"trainer:{trainer_id}"],
             consequence_summary=" ".join(parts),
+            warnings=list(info.get("warnings") or []),
             preview_rows=[
                 {
                     "target": f"{name} (#{trainer_id})",
@@ -237,9 +257,50 @@ def build_hitl_proposal(
                     "new_value": "BLOCKED — has open cohorts" if affected else "soft-deleted (restorable)",
                 }
             ],
+            metadata=meta,
         )
 
-    if tool_name == "propose_bulk_change":
+    if tool_name == "restore_trainer":
+        trainer_id = args.get("trainer_id")
+        name = info.get("trainer_name", f"Trainer #{trainer_id}")
+        return HITLProposal(
+            action_name="Restore Trainer",
+            tool_name=tool_name,
+            tool_args=dict(args),
+            target_ids=[f"trainer:{trainer_id}"],
+            consequence_summary=f"Restore soft-deleted trainer {name} (#{trainer_id}) back to active status.",
+            preview_rows=[
+                {
+                    "target": f"{name} (#{trainer_id})",
+                    "field": "deleted_at",
+                    "old_value": "soft-deleted",
+                    "new_value": "active",
+                }
+            ],
+            metadata={"staged_operation": "restore"},
+        )
+
+    if tool_name == "restore_cohort":
+        cohort_id = args.get("cohort_id")
+        code = info.get("cohort_code", f"#{cohort_id}")
+        return HITLProposal(
+            action_name="Restore Cohort",
+            tool_name=tool_name,
+            tool_args=dict(args),
+            target_ids=[f"cohort:{cohort_id}"],
+            consequence_summary=f"Restore soft-deleted cohort {code} (#{cohort_id}) back to active status.",
+            preview_rows=[
+                {
+                    "target": f"{code} (#{cohort_id})",
+                    "field": "deleted_at",
+                    "old_value": "soft-deleted",
+                    "new_value": "active",
+                }
+            ],
+            metadata={"staged_operation": "restore"},
+        )
+
+    if tool_name in {"propose_bulk_change", "stage_bulk_write"}:
         return HITLProposal(
             action_name=str(info.get("action_name") or f"Bulk {args.get('operation', 'Change')}"),
             tool_name=tool_name,
@@ -248,17 +309,33 @@ def build_hitl_proposal(
             consequence_summary=str(info.get("consequence_summary") or "Execute bulk operation."),
             warnings=list(info.get("warnings") or []),
             preview_rows=list(info.get("preview_rows") or []),
+            metadata=dict(info.get("metadata") or {}),
         )
 
     if tool_name == "delete_user":
         uid = args.get("user_id")
         email = info.get("email", f"User #{uid}")
+        linked_trainer = info.get("linked_trainer")
+        blocking = list(info.get("blocking_cohorts") or [])
+        parts = [f"Soft-delete user account {email} (restorable)."]
+        if linked_trainer:
+            parts.append(
+                f"Linked trainer profile #{linked_trainer.get('trainer_id')} "
+                "(unchanged unless you opt in on this card)."
+            )
+        if blocking:
+            parts.append(f"Blocked by {len(blocking)} owned cohort(s); reassign them first.")
+        meta_u: dict[str, Any] = {"staged_operation": "soft_delete_user"}
+        if linked_trainer:
+            meta_u["linked_trainer"] = linked_trainer
         return HITLProposal(
-            action_name="Delete User",
+            action_name="Soft Delete User",
             tool_name=tool_name,
             tool_args=dict(args),
             target_ids=[f"user:{uid}"],
-            consequence_summary=f"Permanently delete user account {email}.",
+            consequence_summary=" ".join(parts),
+            warnings=list(info.get("warnings") or []),
+            metadata=meta_u,
         )
 
     if tool_name == "update_user":

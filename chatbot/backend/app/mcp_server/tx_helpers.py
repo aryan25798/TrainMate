@@ -148,8 +148,7 @@ async def allocate_locked_cohort_in_tx(
                 receiver_user_id=int(locked_cohort["coach_user_id"]),
                 notification_type="ALLOCATION_PENDING",
                 message=(
-                    f"No eligible trainer was found for cohort {cohort_input.cohort_code}. "
-                    "Status set to UNASSIGNED."
+                    f"No eligible trainer was found for cohort {cohort_input.cohort_code}. Status set to UNASSIGNED."
                 ),
             )
         for admin_id in await user_repo.list_admin_user_ids(conn):

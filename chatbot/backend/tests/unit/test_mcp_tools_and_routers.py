@@ -403,6 +403,7 @@ async def test_tool_executor_hitl_pause_and_guardrail_denial(
         "app.db.hitl_repo.create_hitl_request",
         lambda *a, **k: _async_val({"hitl_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}),
     )
+    monkeypatch.setattr("app.db.hitl_repo.supersede_pending_hitls", lambda *a, **k: _async_val(0))
 
     fake_db = type("DB", (), {"app_pool": object()})()
     executor = ToolExecutor(fake_db, test_settings)  # type: ignore[arg-type]

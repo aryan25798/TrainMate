@@ -16,6 +16,7 @@ class ToolErrorCode(StrEnum):
     CONFLICT = "conflict"
     CONFIRMATION_REQUIRED = "confirmation_required"
     TRANSIENT = "transient"
+    INTERNAL = "internal"
 
 
 class ToolErrorModel(BaseModel):
@@ -243,6 +244,18 @@ class UpdateTrainersInput(BaseModel):
 class DeleteTrainerInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     trainer_id: int = Field(gt=0)
+    requested_name: str | None = Field(default=None, max_length=120)
+    include_linked_user: bool = False
+
+
+class RestoreTrainerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trainer_id: int = Field(gt=0)
+
+
+class RestoreCohortInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cohort_id: int = Field(gt=0)
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +297,7 @@ class UpdateUserInput(BaseModel):
 class DeleteUserInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     user_id: int = Field(gt=0)
+    include_linked_trainer: bool = False
 
 
 class ResetUserPasswordInput(BaseModel):
@@ -390,7 +404,7 @@ class SelectRecordsInput(BaseModel):
     entity: Literal["trainer", "cohort", "email"]
     filters: dict[str, Any] = Field(default_factory=dict)
     cursor: str | None = Field(default=None, max_length=128)
-    page_size: int = Field(default=20, ge=1, le=100)
+    page_size: int = Field(default=25, ge=1, le=25)
     thread_id: str | None = Field(default=None, max_length=128)
 
 
@@ -423,3 +437,29 @@ class ProposeBulkChangeInput(BaseModel):
 class GetBulkJobStatusInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_id: str = Field(min_length=8, max_length=64)
+
+
+class StageBulkWriteInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["create", "update"]
+    entity: Literal["cohort", "trainer"]
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    snapshot_id: str | None = Field(default=None, max_length=64)
+    values: dict[str, Any] = Field(default_factory=dict)
+    batch_offset: int = Field(default=0, ge=0)
+    batch_limit: int | None = Field(default=None, ge=1, le=10000)
+    reason: str = Field(default="", max_length=500)
+
+
+class ResolveTargetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity: Literal["trainer", "cohort"]
+    query: str = Field(min_length=1, max_length=120)
+    thread_id: str | None = Field(default=None, max_length=128)
+
+
+class ReadBackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity: Literal["trainer", "cohort"]
+    ids: list[int] = Field(default_factory=list, max_length=100)
+    job_id: str | None = Field(default=None, max_length=64)

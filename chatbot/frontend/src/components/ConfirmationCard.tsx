@@ -6,7 +6,16 @@ import { StatusBadge } from './StatusBadge';
 
 interface ConfirmationCardProps {
   hitl: HITLRequest;
-  onDecide: (hitlId: string, threadId: string, decision: 'APPROVE' | 'REJECT') => Promise<void>;
+  onDecide: (
+    hitlId: string,
+    threadId: string,
+    decision: 'APPROVE' | 'REJECT',
+    opts?: {
+      proceed_valid_only?: boolean;
+      confirmed_mismatch?: boolean;
+      apply_to_linked_record?: boolean;
+    },
+  ) => Promise<void>;
 }
 
 function formatRemaining(expiresAtIso: string): { label: string; expired: boolean } {
@@ -27,9 +36,20 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
   const [allRows, setAllRows] = useState<SnapshotRowsPage | null>(null);
   const [allRowsLoading, setAllRowsLoading] = useState(false);
   const [jobStatus, setJobStatus] = useState<BulkJobStatus | null>(null);
+  const [proceedValidOnly, setProceedValidOnly] = useState(false);
+  const [confirmedMismatch, setConfirmedMismatch] = useState(false);
+  const [applyToLinked, setApplyToLinked] = useState(false);
 
   const isZeroRow = hitl.total_count === 0;
-  const isPending = hitl.status === 'PENDING' && !remaining.expired;
+  const isSuperseded = hitl.status === 'SUPERSEDED';
+  const isFailed = hitl.status === 'FAILED';
+  const isPending = (hitl.status === 'PENDING' && !remaining.expired) || isFailed;
+  const hasInvalidRows = (hitl.invalid_count ?? 0) > 0;
+  const needsMismatchClick = Boolean(hitl.requires_second_click) && !confirmedMismatch;
+  const hasScopeNarrowing =
+    typeof hitl.scope_total_count === 'number' &&
+    typeof hitl.total_count === 'number' &&
+    hitl.total_count < hitl.scope_total_count;
 
   useEffect(() => {
     if (hitl.status !== 'PENDING') return;
@@ -72,7 +92,11 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
     setError(null);
     setSubmitting(decision);
     try {
-      await onDecide(hitl.hitl_id, hitl.thread_id, decision);
+      await onDecide(hitl.hitl_id, hitl.thread_id, decision, {
+        proceed_valid_only: proceedValidOnly,
+        confirmed_mismatch: confirmedMismatch,
+        apply_to_linked_record: applyToLinked,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Confirmation failed');
     } finally {
@@ -113,9 +137,154 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
           <span>{hitl.action_name}</span>
         </div>
         <StatusBadge
-          status={remaining.expired && hitl.status === 'PENDING' ? 'EXPIRED' : hitl.status}
+          status={
+            isSuperseded
+              ? 'SUPERSEDED'
+              : remaining.expired && hitl.status === 'PENDING'
+                ? 'EXPIRED'
+                : hitl.status
+          }
         />
       </div>
+
+      {hasScopeNarrowing ? (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: 'var(--space-2) var(--space-3)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--status-danger-bg)',
+            border: '1px solid var(--status-danger-border)',
+            color: 'var(--status-danger-fg)',
+            fontSize: 'var(--text-xs)',
+            fontWeight: 600,
+          }}
+        >
+          Selection narrowed: <span className="num">{hitl.total_count}</span> selected out of{' '}
+          <span className="num">{hitl.scope_total_count}</span> total in scope
+          {hitl.filter_summary ? ` (${hitl.filter_summary})` : ''}.
+        </div>
+      ) : null}
+
+      {hitl.requested_name && hitl.matched_name ? (
+        <div
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: '6px 10px',
+            borderRadius: 'var(--radius-md)',
+            background: hitl.requires_second_click ? 'var(--status-danger-bg)' : 'var(--bg-subtle)',
+            border: `1px solid ${hitl.requires_second_click ? 'var(--status-danger-border)' : 'var(--border-subtle)'}`,
+            fontSize: 'var(--text-xs)',
+          }}
+        >
+          Requested: <strong>{hitl.requested_name}</strong> → Matched:{' '}
+          <strong>{hitl.matched_name}</strong>
+          {hitl.requires_second_click ? (
+            <div style={{ marginTop: '6px' }}>
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: '36px', fontSize: 'var(--text-xs)' }}
+                onClick={() => setConfirmedMismatch(true)}
+                disabled={confirmedMismatch}
+              >
+                {confirmedMismatch ? 'Record confirmed' : 'Confirm this record'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {hasInvalidRows ? (
+        <div
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: 'var(--space-2) var(--space-3)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--status-warn-bg)',
+            border: '1px solid var(--status-warn-border)',
+            color: 'var(--status-warn-fg)',
+            fontSize: 'var(--text-xs)',
+          }}
+        >
+          <div style={{ fontWeight: 600 }}>
+            {hitl.valid_count ?? 0} valid · {hitl.invalid_count} invalid row(s)
+          </div>
+          {hitl.invalid_rows && hitl.invalid_rows.length > 0 ? (
+            <ul
+              style={{
+                margin: '4px 0 6px',
+                paddingLeft: '18px',
+                maxHeight: '120px',
+                overflowY: 'auto',
+              }}
+            >
+              {hitl.invalid_rows.slice(0, 50).map((r, i) => (
+                <li key={i}>
+                  Row {r.row_number ?? (r.row_index ?? i) + 1}: {r.reason ?? 'Invalid'}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+          >
+            <input
+              type="checkbox"
+              checked={proceedValidOnly}
+              onChange={(e) => setProceedValidOnly(e.target.checked)}
+            />
+            <span>Run valid rows only ({hitl.valid_count ?? 0} rows)</span>
+          </label>
+        </div>
+      ) : null}
+
+      {hitl.linked_user || hitl.linked_trainer ? (
+        <div
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: '6px 10px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--bg-subtle)',
+            border: '1px solid var(--border-subtle)',
+            fontSize: 'var(--text-xs)',
+          }}
+        >
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={applyToLinked}
+              onChange={(e) => setApplyToLinked(e.target.checked)}
+            />
+            <span>
+              {hitl.linked_user
+                ? `Also deactivate linked login account (${hitl.linked_user.email})`
+                : `Also soft-delete linked trainer profile (#${hitl.linked_trainer?.trainer_id})`}
+            </span>
+          </label>
+        </div>
+      ) : null}
+
+      {isFailed ? (
+        <div
+          role="alert"
+          style={{
+            marginBottom: 'var(--space-2)',
+            padding: 'var(--space-2) var(--space-3)',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--status-danger-bg)',
+            border: '1px solid var(--status-danger-border)',
+            color: 'var(--status-danger-fg)',
+            fontSize: 'var(--text-xs)',
+          }}
+        >
+          <strong>Failed</strong>
+          {hitl.reason_code ? ` (${hitl.reason_code})` : ''}
+          {hitl.failed_step ? ` at ${hitl.failed_step}` : ''}:{' '}
+          {hitl.error_message ?? 'Action failed. You can retry below.'}
+        </div>
+      ) : null}
 
       {hitl.total_count !== null && hitl.total_count !== undefined ? (
         <div
@@ -360,10 +529,17 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
       ) : null}
 
       {isPending ? (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-2)' }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+            gap: 'var(--space-2)',
+          }}
+        >
           <button
             type="button"
             className="btn"
+            style={{ minHeight: '44px' }}
             disabled={submitting !== null}
             onClick={() => handleClick('REJECT')}
           >
@@ -372,22 +548,35 @@ export function ConfirmationCard({ hitl, onDecide }: ConfirmationCardProps) {
           <button
             type="button"
             className={hitl.destructive ? 'btn btn-danger' : 'btn btn-primary'}
-            style={{ fontWeight: 600 }}
-            disabled={submitting !== null || isZeroRow}
+            style={{ fontWeight: 600, minHeight: '44px' }}
+            disabled={
+              submitting !== null ||
+              isZeroRow ||
+              needsMismatchClick ||
+              (hasInvalidRows && !proceedValidOnly)
+            }
             onClick={() => handleClick('APPROVE')}
           >
             {isZeroRow
               ? 'Nothing to run (0 rows)'
               : submitting === 'APPROVE'
-                ? 'Confirming...'
-                : 'Confirm'}
+                ? isFailed
+                  ? 'Retrying...'
+                  : 'Confirming...'
+                : isFailed
+                  ? 'Retry'
+                  : 'Confirm'}
           </button>
         </div>
       ) : (
         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
           Recorded decision:{' '}
           <strong>
-            {remaining.expired && hitl.status === 'PENDING' ? 'EXPIRED' : hitl.status}
+            {isSuperseded
+              ? 'SUPERSEDED'
+              : remaining.expired && hitl.status === 'PENDING'
+                ? 'EXPIRED'
+                : hitl.status}
           </strong>
         </div>
       )}

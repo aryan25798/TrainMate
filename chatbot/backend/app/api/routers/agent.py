@@ -44,6 +44,7 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     thread_id: str | None = Field(default=None, min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=4000)
+    edited_message_id: int | None = Field(default=None, gt=0)
 
 
 class ConfirmRequest(BaseModel):
@@ -51,6 +52,18 @@ class ConfirmRequest(BaseModel):
     hitl_id: str = Field(min_length=8, max_length=64)
     thread_id: str = Field(min_length=1, max_length=128)
     decision: Literal["APPROVE", "REJECT"]
+    proceed_valid_only: bool = False
+    confirmed_mismatch: bool = False
+    apply_to_linked_record: bool = False
+
+
+_TYPED_CONFIRM_WORDS = frozenset(
+    {"confirm", "yes", "y", "ok", "okay", "approve", "approved", "proceed", "do it", "go ahead"}
+)
+
+
+def _is_typed_confirmation(text: str) -> bool:
+    return text.strip().lower().rstrip(".!") in _TYPED_CONFIRM_WORDS
 
 
 def _format_sse(event_name: str, data: dict[str, Any]) -> str:
@@ -252,41 +265,74 @@ async def chat_stream(
         pending_hitl_row = await hitl_repo.get_pending_hitl_for_thread(
             conn, thread_id=thread_id, user_id=caller.user_id
         )
-        await conversation_repo.append_message(
-            conn,
-            thread_id=thread_id,
-            user_id=caller.user_id,
-            role="user",
-            content=payload.message,
+        parent_msg_id = payload.edited_message_id
+        branch_id = "main"
+        if payload.edited_message_id is not None:
+            await conversation_repo.supersede_message_branch(
+                conn, thread_id=thread_id, user_id=caller.user_id, message_id=payload.edited_message_id
+            )
+            branch_id = f"branch-{uuid.uuid4().hex[:8]}"
+        user_msg_kwargs: dict[str, Any] = {
+            "thread_id": thread_id,
+            "user_id": caller.user_id,
+            "role": "user",
+            "content": payload.message,
+        }
+        if parent_msg_id is not None or branch_id != "main":
+            user_msg_kwargs["parent_message_id"] = parent_msg_id
+            user_msg_kwargs["branch_id"] = branch_id
+        user_msg_row = await conversation_repo.append_message(conn, **user_msg_kwargs)
+        user_message_id = (
+            int(user_msg_row["message_id"])
+            if isinstance(user_msg_row, dict) and user_msg_row.get("message_id") is not None
+            else None
         )
 
-    # Section 5: If a confirmation card is pending on this thread, refuse typed text approval
-    # with ZERO LLM call and NO text-matching rules — simply re-show the stored pending card.
-    if pending_hitl_row is not None:
+        # Section 6.3 / Failure 12: A new non-confirmation request supersedes the prior turn's pending card
+        superseded_old_card = False
+        if pending_hitl_row is not None and not _is_typed_confirmation(payload.message):
+            await hitl_repo.supersede_pending_hitls(conn, thread_id=thread_id, user_id=caller.user_id)
+            pending_hitl_row = None
+            superseded_old_card = True
+
+    # Section 5: If a confirmation card is pending AND user typed a confirmation word ("yes"/"confirm"/"ok"),
+    # refuse typed text approval with ZERO LLM call and re-show the stored pending card.
+    if pending_hitl_row is not None and not superseded_old_card:
         fixed_reply = "Use the Confirm button on the card above."
         pending_card_payload = hitl_repo.serialize_hitl_card(pending_hitl_row)
         pending_cards = [{"type": "hitl_confirmation", "hitl": pending_card_payload}]
         done_pending: dict[str, Any] = {
             "thread_id": thread_id,
+            "user_message_id": user_message_id,
             "content": fixed_reply,
             "tool_events": [],
             "cards": pending_cards,
             "pending_hitl": pending_card_payload,
         }
         recorded_pending = [
-            {"event": "started", "data": {"thread_id": thread_id, "request_id": req_id}},
+            {
+                "event": "started",
+                "data": {"thread_id": thread_id, "request_id": req_id, "user_message_id": user_message_id},
+            },
             {"event": "token", "data": {"delta": fixed_reply}},
             {"event": "done", "data": done_pending},
         ]
         async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-            await conversation_repo.append_message(
-                conn,
-                thread_id=thread_id,
-                user_id=caller.user_id,
-                role="assistant",
-                content=fixed_reply,
-                cards=pending_cards,
-                hitl_id=str(pending_hitl_row["hitl_id"]),
+            asst_kwargs: dict[str, Any] = {
+                "thread_id": thread_id,
+                "user_id": caller.user_id,
+                "role": "assistant",
+                "content": fixed_reply,
+                "cards": pending_cards,
+                "hitl_id": str(pending_hitl_row["hitl_id"]),
+            }
+            if branch_id != "main":
+                asst_kwargs["branch_id"] = branch_id
+            asst_row = await conversation_repo.append_message(conn, **asst_kwargs)
+            done_pending["assistant_message_id"] = (
+                int(asst_row["message_id"])
+                if isinstance(asst_row, dict) and asst_row.get("message_id") is not None
+                else None
             )
             await idempotency_repo.complete_idempotency_key(
                 conn,
@@ -343,12 +389,15 @@ async def chat_stream(
     async def _run_detached(run: ActiveChatRun) -> None:
         perf = RequestPerfTracker(request_id=req_id, route="/api/agent/chat")
         perf_token = ctx_perf.set(perf)
+        completed_steps: list[str] = []
 
         async def _emit(event_name: str, data: dict[str, Any]) -> None:
-            run.emit(event_name, data)
+            if event_name == "tool_finished" and data.get("ok"):
+                completed_steps.append(str(data.get("summary") or data.get("tool") or "step"))
+            run.emit(event_name, {**data, "thread_id": thread_id})
 
         try:
-            run.emit("started", {"thread_id": thread_id, "request_id": req_id})
+            run.emit("started", {"thread_id": thread_id, "request_id": req_id, "user_message_id": user_message_id})
             try:
                 final_state: dict[str, Any] = dict(
                     await orchestrator.run_turn(
@@ -364,18 +413,56 @@ async def chat_stream(
                 )
             except Exception:
                 logger.exception("agent_graph_failed", extra={"extra_data": {"request_id": req_id}})
-                err_data = {"code": "agent_error", "message": "Agent execution failed", "request_id": req_id}
+                assert db.app_pool is not None
+                job_summary = ""
+                try:
+                    async with rls_transaction(
+                        db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role, access="read"
+                    ) as jconn:
+                        jobs = await bulk_repo.list_active_bulk_jobs_for_thread(
+                            jconn, thread_id=thread_id, user_id=caller.user_id
+                        )
+                        if jobs:
+                            j = jobs[0]
+                            job_summary = (
+                                f" {int(j.get('processed_rows') or 0):,} of {int(j.get('total_rows') or 0):,} done, "
+                                "job stopped, resume available."
+                            )
+                except Exception:
+                    job_summary = ""
+                if completed_steps or job_summary:
+                    recovery_msg = (
+                        "Stopped after completing: "
+                        f"{', '.join(completed_steps) if completed_steps else 'partial write'}."
+                        f"{job_summary}"
+                    )
+                else:
+                    recovery_msg = "Agent execution failed before any changes were committed. Please retry."
+                err_data = {
+                    "code": "agent_error",
+                    "message": recovery_msg,
+                    "request_id": req_id,
+                    "thread_id": thread_id,
+                }
                 done_err: dict[str, Any] = {
                     "thread_id": thread_id,
-                    "content": "",
+                    "content": recovery_msg if (completed_steps or job_summary) else "",
                     "tool_events": [],
                     "cards": [],
                     "pending_hitl": None,
                 }
                 run.emit("error", err_data)
                 run.emit("done", done_err)
-                assert db.app_pool is not None
                 async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+                    if completed_steps or job_summary:
+                        await conversation_repo.append_message(
+                            conn,
+                            thread_id=thread_id,
+                            user_id=caller.user_id,
+                            role="assistant",
+                            content=recovery_msg,
+                            branch_id=branch_id,
+                        )
                     await idempotency_repo.complete_idempotency_key(
                         conn,
                         user_id=caller.user_id,
@@ -427,6 +514,7 @@ async def chat_stream(
 
             done_data: dict[str, Any] = {
                 "thread_id": thread_id,
+                "user_message_id": user_message_id,
                 "content": reply_text,
                 "tool_events": tool_events,
                 "cards": cards,
@@ -436,15 +524,22 @@ async def chat_stream(
 
             assert db.app_pool is not None
             async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
-                await conversation_repo.append_message(
-                    conn,
-                    thread_id=thread_id,
-                    user_id=caller.user_id,
-                    role="assistant",
-                    content=reply_text,
-                    tool_events=tool_events,
-                    cards=cards,
-                    hitl_id=hitl_id,
+                asst_msg_kwargs: dict[str, Any] = {
+                    "thread_id": thread_id,
+                    "user_id": caller.user_id,
+                    "role": "assistant",
+                    "content": reply_text,
+                    "tool_events": tool_events,
+                    "cards": cards,
+                    "hitl_id": hitl_id,
+                }
+                if branch_id != "main":
+                    asst_msg_kwargs["branch_id"] = branch_id
+                asst_msg = await conversation_repo.append_message(conn, **asst_msg_kwargs)
+                done_data["assistant_message_id"] = (
+                    int(asst_msg["message_id"])
+                    if isinstance(asst_msg, dict) and asst_msg.get("message_id") is not None
+                    else None
                 )
                 await idempotency_repo.complete_idempotency_key(
                     conn,
@@ -510,7 +605,16 @@ async def confirm_hitl(
             raise ApiError(403, "forbidden", "Confirmation request is bound to a different user or thread")
 
         status = str(hitl["status"])
-        if status in {"EXECUTED", "REJECTED", "EXPIRED", "FAILED"}:
+        if status in {"EXECUTED", "REJECTED", "EXPIRED", "SUPERSEDED"}:
+            return {
+                "hitl_id": str(hitl["hitl_id"]),
+                "thread_id": str(hitl["thread_id"]),
+                "status": status,
+                "idempotent_replay": True,
+                "result": hitl.get("decision_result"),
+            }
+        # Allow retrying a FAILED card on APPROVE (Failure 15)
+        if status == "FAILED" and payload.decision != "APPROVE":
             return {
                 "hitl_id": str(hitl["hitl_id"]),
                 "thread_id": str(hitl["thread_id"]),
@@ -598,60 +702,101 @@ async def confirm_hitl(
         hitl_snapshot = dict(hitl)
 
     assert tool_to_run is not None
+    hitl_meta = dict(hitl_snapshot.get("metadata") or {})
+    if payload.decision == "APPROVE":
+        if hitl_meta.get("requires_second_click") and not payload.confirmed_mismatch:
+            raise ApiError(
+                400,
+                "mismatch_confirmation_required",
+                "Click 'Confirm this record' to confirm the name mismatch before executing.",
+            )
+        if int(hitl_meta.get("invalid_count") or 0) > 0 and not payload.proceed_valid_only:
+            raise ApiError(
+                400,
+                "invalid_rows_present",
+                "Staged set has invalid rows. Select 'Run valid rows only' on the card or fix the invalid rows.",
+            )
+        if payload.apply_to_linked_record:
+            if tool_to_run == "delete_trainer":
+                tool_args = {**tool_args, "include_linked_user": True}
+            elif tool_to_run == "delete_user":
+                tool_args = {**tool_args, "include_linked_trainer": True}
+
     bulk_job_id: str | None = None
-    if tool_to_run == "propose_bulk_change":
-        engine = BulkJobEngine(db, settings)
-        try:
-            job_result = await engine.execute_from_hitl(
+    try:
+        if tool_to_run in {"propose_bulk_change", "stage_bulk_write"}:
+            bulk_args = dict(tool_args)
+            if tool_to_run == "stage_bulk_write":
+                op_map = {
+                    ("create", "cohort"): "create_cohorts",
+                    ("create", "trainer"): "create_trainers",
+                    ("update", "cohort"): "update_cohorts",
+                    ("update", "trainer"): "update_trainers",
+                }
+                bulk_args["operation"] = op_map[(str(bulk_args["operation"]), str(bulk_args["entity"]))]
+            engine = BulkJobEngine(db, settings)
+            try:
+                job_result = await engine.execute_from_hitl(
+                    caller=caller,
+                    hitl_row=hitl_snapshot,
+                    args=bulk_args,
+                    request_id=req_id,
+                )
+                bulk_job_id = str(job_result["job_id"])
+                stored = dict(job_result.get("stored_summary") or {})
+                ok_flag = str(job_result.get("status")) in {"COMPLETED", "PARTIAL_FAILURE"}
+                BULK_REQUESTS_TOTAL.labels(
+                    operation=str(bulk_args.get("operation", "unknown")),
+                    status=str(job_result.get("status", "unknown")).lower(),
+                ).inc()
+                exec_result = ToolExecutionResult(
+                    ok=ok_flag,
+                    tool_name=tool_to_run,
+                    data={
+                        "bulk_job": {
+                            "job_id": bulk_job_id,
+                            "status": job_result.get("status"),
+                            "total_rows": job_result.get("total_rows"),
+                            "processed_rows": job_result.get("processed_rows"),
+                            "succeeded_rows": job_result.get("succeeded_rows"),
+                            "failed_rows": job_result.get("failed_rows"),
+                            "skipped_rows": job_result.get("skipped_rows"),
+                            "failed_items": stored.get("failed_items", []),
+                        }
+                    },
+                )
+            except BulkValidationError as bexc:
+                exec_result = ToolExecutionResult(
+                    ok=False,
+                    tool_name=tool_to_run,
+                    error=ToolErrorModel(
+                        code=ToolErrorCode.CONFLICT
+                        if bexc.code in {"STALE_SNAPSHOT", "CONFLICT"}
+                        else ToolErrorCode.VALIDATION_ERROR,
+                        message=bexc.message,
+                        details={**bexc.details, "reason_code": bexc.code, "failed_step": tool_to_run},
+                    ),
+                )
+        else:
+            mcp_client = _get_mcp_client(request)
+            exec_result = await mcp_client.call_tool(
                 caller=caller,
-                hitl_row=hitl_snapshot,
-                args=tool_args,
+                tool_name=tool_to_run,
+                arguments=tool_args,
+                thread_id=payload.thread_id,
                 request_id=req_id,
+                hitl_approved=True,
             )
-            bulk_job_id = str(job_result["job_id"])
-            stored = dict(job_result.get("stored_summary") or {})
-            ok_flag = str(job_result.get("status")) in {"COMPLETED", "PARTIAL_FAILURE"}
-            BULK_REQUESTS_TOTAL.labels(
-                operation=str(tool_args.get("operation", "unknown")),
-                status=str(job_result.get("status", "unknown")).lower(),
-            ).inc()
-            exec_result = ToolExecutionResult(
-                ok=ok_flag,
-                tool_name=tool_to_run,
-                data={
-                    "bulk_job": {
-                        "job_id": bulk_job_id,
-                        "status": job_result.get("status"),
-                        "total_rows": job_result.get("total_rows"),
-                        "processed_rows": job_result.get("processed_rows"),
-                        "succeeded_rows": job_result.get("succeeded_rows"),
-                        "failed_rows": job_result.get("failed_rows"),
-                        "skipped_rows": job_result.get("skipped_rows"),
-                        "failed_items": stored.get("failed_items", []),
-                    }
-                },
-            )
-        except BulkValidationError as bexc:
-            exec_result = ToolExecutionResult(
-                ok=False,
-                tool_name=tool_to_run,
-                error=ToolErrorModel(
-                    code=ToolErrorCode.CONFLICT
-                    if bexc.code in {"STALE_SNAPSHOT", "CONFLICT"}
-                    else ToolErrorCode.VALIDATION_ERROR,
-                    message=bexc.message,
-                    details=bexc.details,
-                ),
-            )
-    else:
-        mcp_client = _get_mcp_client(request)
-        exec_result = await mcp_client.call_tool(
-            caller=caller,
+    except Exception as exc:
+        logger.exception("hitl_confirm_execution_failed", extra={"extra_data": {"hitl_id": payload.hitl_id}})
+        exec_result = ToolExecutionResult(
+            ok=False,
             tool_name=tool_to_run,
-            arguments=tool_args,
-            thread_id=payload.thread_id,
-            request_id=req_id,
-            hitl_approved=True,
+            error=ToolErrorModel(
+                code=ToolErrorCode.TRANSIENT,
+                message=f"{action_name} failed ({type(exc).__name__}): {exc}",
+                details={"reason_code": type(exc).__name__, "failed_step": tool_to_run},
+            ),
         )
     final_status = "EXECUTED" if exec_result.ok else "FAILED"
     decision_payload = exec_result.model_dump(mode="json")
@@ -675,6 +820,7 @@ async def confirm_hitl(
             hitl_id=payload.hitl_id,
         )
 
+    err_details = (exec_result.error.details or {}) if (not exec_result.ok and exec_result.error) else {}
     HITL_DECISIONS_TOTAL.labels(action=action_name, decision="APPROVE").inc()
     return {
         "hitl_id": payload.hitl_id,
@@ -683,6 +829,9 @@ async def confirm_hitl(
         "bulk_job_id": bulk_job_id,
         "idempotent_replay": False,
         "confirmation_message": summary_msg,
+        "reason_code": err_details.get("reason_code") if not exec_result.ok else None,
+        "failed_step": err_details.get("failed_step") if not exec_result.ok else None,
+        "retryable": not exec_result.ok,
         "result": decision_payload,
     }
 
@@ -735,6 +884,34 @@ async def run_email_sync(
     except EmailSyncConflictError as exc:
         raise ApiError(409, "sync_in_progress", str(exc)) from exc
     return {"processed_count": len(outcomes), "outcomes": outcomes}
+
+
+@router.get("/suggestions")
+async def get_suggestions(
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+) -> dict[str, Any]:
+    """Return up to 4 role-scoped suggested prompts from the server (zero hardcoded prompts in frontend)."""
+    if caller.role == Role.ADMIN:
+        prompts = [
+            "Show active cohorts",
+            "List all trainers and their workload",
+            "Check unassigned cohorts",
+            "Show recent notifications",
+        ]
+    elif caller.role == Role.COACH:
+        prompts = [
+            "Show my active cohorts",
+            "Find available trainers",
+            "Check my unprocessed emails",
+            "Show recent notifications",
+        ]
+    else:
+        prompts = [
+            "Show my assigned cohorts",
+            "What is my current workload capacity?",
+            "Show recent notifications",
+        ]
+    return {"suggestions": prompts[:4]}
 
 
 @router.get("/threads")

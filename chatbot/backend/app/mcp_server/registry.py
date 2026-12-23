@@ -52,15 +52,20 @@ from app.mcp_server.schemas import (
     OverrideCohortStatusInput,
     OverrideTrainerInput,
     ProposeBulkChangeInput,
+    ReadBackInput,
     ReallocateCohortInput,
     RecordSyncOutcomeInput,
     ResetUserPasswordInput,
+    ResolveTargetInput,
+    RestoreCohortInput,
+    RestoreTrainerInput,
     RunAllocationInput,
     SearchCohortsInput,
     SearchTrainersInput,
     SelectRecordsInput,
     SendSimulatedEmailInput,
     SetTrainerAvailabilityInput,
+    StageBulkWriteInput,
     ToolExecutionResult,
     UpdateCohortInput,
     UpdateCohortsInput,
@@ -173,6 +178,14 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         is_mutating=True,
         access="write",
     ),
+    "restore_cohort": ToolSpec(
+        name="restore_cohort",
+        description="Admin only (requires confirmation). Restore a soft-deleted cohort back to active status.",
+        input_model=RestoreCohortInput,
+        handler=cohort_tools.tool_restore_cohort,
+        is_mutating=True,
+        access="write",
+    ),
     # Allocation tools
     "run_allocation": ToolSpec(
         name="run_allocation",
@@ -266,9 +279,20 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     ),
     "delete_trainer": ToolSpec(
         name="delete_trainer",
-        description="Admin only (requires confirmation). Delete a trainer, unassign their cohorts, and notify coaches.",
+        description=(
+            "Admin only (requires confirmation). Soft-delete a trainer (restorable). "
+            "Blocked if assigned to open cohorts. Does not deactivate the linked user unless requested."
+        ),
         input_model=DeleteTrainerInput,
         handler=trainer_tools.tool_delete_trainer,
+        is_mutating=True,
+        access="write",
+    ),
+    "restore_trainer": ToolSpec(
+        name="restore_trainer",
+        description="Admin only (requires confirmation). Restore a soft-deleted trainer back to active status.",
+        input_model=RestoreTrainerInput,
+        handler=trainer_tools.tool_restore_trainer,
         is_mutating=True,
         access="write",
     ),
@@ -481,6 +505,36 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description="Inspect progress and stored counts (processed/total/succeeded/failed/skipped) of a bulk job.",
         input_model=GetBulkJobStatusInput,
         handler=bulk_tools.tool_get_bulk_job_status,
+        is_mutating=False,
+        access="read",
+    ),
+    "stage_bulk_write": ToolSpec(
+        name="stage_bulk_write",
+        description=(
+            "Stage a bulk create or update for 1 to 10,000 cohorts or trainers (Coach limit 1,000). "
+            "Validates every row independently, stores staged hash, and creates one confirmation card."
+        ),
+        input_model=StageBulkWriteInput,
+        handler=bulk_tools.tool_stage_bulk_write,
+        is_mutating=True,
+        access="write",
+    ),
+    "resolve_target": ToolSpec(
+        name="resolve_target",
+        description=(
+            "Search trainer or cohort records by name, email, or code on the server. "
+            "Returns candidates with exact_match flag and stores a result_set for pronoun resolution."
+        ),
+        input_model=ResolveTargetInput,
+        handler=bulk_tools.tool_resolve_target,
+        is_mutating=False,
+        access="write",
+    ),
+    "read_back": ToolSpec(
+        name="read_back",
+        description=("Re-query committed stored values (or live bulk job progress) before stating a mutation result."),
+        input_model=ReadBackInput,
+        handler=bulk_tools.tool_read_back,
         is_mutating=False,
         access="read",
     ),

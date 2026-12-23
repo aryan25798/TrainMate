@@ -21,6 +21,7 @@ from app.mcp_server.schemas import (
     GetCohortInput,
     OverrideCohortStatusInput,
     OverrideTrainerInput,
+    RestoreCohortInput,
     SearchCohortsInput,
     ToolErrorCode,
     ToolErrorModel,
@@ -63,7 +64,22 @@ async def tool_search_cohorts(
     items = [serialize_row(r) for r in rows]
     next_cursor = str(items[-1]["cohort_id"]) if items and (args.offset + len(items)) < total_count else None
     soft_del_refs = sum(1 for r in items if r.get("assigned_trainer_deleted"))
-    cards = [{"type": "cohort_list", "cohorts": items}] if items else []
+    cards = (
+        [
+            {
+                "type": "result_table",
+                "entity": "cohort",
+                "total_count": total_count,
+                "returned_count": len(items),
+                "next_cursor": next_cursor,
+                "filter_summary": args.query or args.status or args.service_line or "All active cohorts",
+                "definition_used": "active_cohorts: deleted_at IS NULL, ordered by cohort_id ASC",
+                "rows": items[:25],
+            }
+        ]
+        if items
+        else []
+    )
     return ToolExecutionResult(
         ok=True,
         tool_name="search_cohorts",
@@ -694,4 +710,36 @@ async def tool_delete_cohorts(
             "cohort_codes": deleted_codes,
             "deleted_notifications": deleted_notifs,
         },
+    )
+
+
+async def tool_restore_cohort(
+    conn: AsyncConnection[dict[str, Any]],
+    caller: CallerContext,
+    args: RestoreCohortInput,
+) -> ToolExecutionResult:
+    """Admin-only restore of a soft-deleted cohort."""
+    if caller.role != Role.ADMIN:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="restore_cohort",
+            error=ToolErrorModel(
+                code=ToolErrorCode.FORBIDDEN,
+                message="Role does not hold permission 'cohort:restore'.",
+            ),
+        )
+    restored = await cohort_repo.restore_cohort_row(conn, args.cohort_id, updated_by=caller.user_id)
+    if restored is None:
+        return ToolExecutionResult(
+            ok=False,
+            tool_name="restore_cohort",
+            error=ToolErrorModel(
+                code=ToolErrorCode.NOT_FOUND,
+                message=f"Soft-deleted cohort #{args.cohort_id} not found.",
+            ),
+        )
+    return ToolExecutionResult(
+        ok=True,
+        tool_name="restore_cohort",
+        data={"restored": True, "cohort_id": args.cohort_id, "cohort": serialize_row(restored)},
     )

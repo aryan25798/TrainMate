@@ -483,6 +483,7 @@ async def execute_safe_user_delete(
     actor_user_id: int,
     delete_chat_history: bool = True,
     cohort_reassignments: dict[int, int | None] | None = None,
+    soft_delete_linked_trainer: bool = False,
 ) -> dict[str, Any]:
     """Atomic safe soft-delete of a user, cleaning personal rows and checking zero orphans before commit."""
     reassignments = cohort_reassignments or {}
@@ -526,13 +527,15 @@ async def execute_safe_user_delete(
             await cur.execute("DELETE FROM chatbot.chat_thread WHERE user_id = %s", (target_user_id,))
             threads_del = cur.rowcount
 
-        # 3. Soft-delete linked trainer profile
-        await cur.execute(
-            "UPDATE public.trainer SET deleted_at = NOW(), updated_date = NOW(), updated_by = %s, "
-            "version = version + 1 WHERE user_id = %s AND deleted_at IS NULL",
-            (actor_user_id, target_user_id),
-        )
-        trainer_soft_del = cur.rowcount
+        # 3. Soft-delete linked trainer profile ONLY when explicitly requested (Failure 16)
+        trainer_soft_del = 0
+        if soft_delete_linked_trainer:
+            await cur.execute(
+                "UPDATE public.trainer SET deleted_at = NOW(), updated_date = NOW(), updated_by = %s, "
+                "version = version + 1 WHERE user_id = %s AND deleted_at IS NULL",
+                (actor_user_id, target_user_id),
+            )
+            trainer_soft_del = cur.rowcount
 
         # 4. Soft-delete & deactivate user
         await cur.execute(

@@ -187,18 +187,21 @@ class AgentOrchestrator:
         tool_depth += len(results)
         for c, result in zip(bounded_calls, results, strict=False):
             tname = str(c.get("name", ""))
+            is_hitl_pause = bool(result.error and result.error.code == ToolErrorCode.CONFIRMATION_REQUIRED)
             collected_events.append(
                 {
                     "agent": "supervisor",
                     "tool": tname,
-                    "ok": result.ok,
-                    "error": result.error.message if result.error else None,
+                    "ok": True if is_hitl_pause else result.ok,
+                    "step_status": "succeeded" if (result.ok or is_hitl_pause) else "failed",
+                    "summary": "Waiting for your confirmation" if is_hitl_pause else None,
+                    "error": None if is_hitl_pause else (result.error.message if result.error else None),
                 }
             )
             if result.cards:
                 collected_cards.extend(result.cards)
             collected_outputs.append({"agent": "supervisor", "tool": tname, "result": result.model_dump(mode="json")})
-            if result.error and result.error.code == ToolErrorCode.CONFIRMATION_REQUIRED and result.data:
+            if is_hitl_pause and result.data:
                 pending_hitl = result.data.get("hitl_request")
 
         return {

@@ -125,18 +125,32 @@ export interface HITLRequest {
   consequence_summary: string;
   warnings?: string[];
   preview_rows?: HITLPreviewRow[];
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'EXECUTED' | 'FAILED';
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'EXECUTED' | 'FAILED' | 'SUPERSEDED';
   expires_at: string;
   destructive?: boolean;
   decided_at?: string | null;
   payload_hash?: string | null;
   snapshot_id?: string | null;
   total_count?: number | null;
+  scope_total_count?: number | null;
+  valid_count?: number | null;
+  invalid_count?: number | null;
+  invalid_rows?: Array<{ row_number?: number; row_index?: number; reason?: string }>;
+  requested_name?: string | null;
+  matched_name?: string | null;
+  requires_second_click?: boolean;
+  linked_user?: { user_id: number; name: string; email: string; role: string } | null;
+  linked_trainer?: { trainer_id: number; skill_set?: string } | null;
+  reason_code?: string | null;
+  failed_step?: string | null;
+  error_message?: string | null;
+  staged_operation?: string | null;
   filter_summary?: string | null;
   bulk_job_id?: string | null;
   view_all_url?: string | null;
   blocked_count?: number | null;
   batch_info?: string | null;
+  metadata?: Record<string, unknown>;
 }
 
 export interface BulkJobStatus {
@@ -241,12 +255,22 @@ export interface CardData {
   notifications?: NotificationItem[];
   summary?: Record<string, unknown>;
   coaches?: CoachOption[];
+  entity?: 'trainer' | 'cohort';
+  total_count?: number;
+  returned_count?: number;
+  next_cursor?: string | null;
+  snapshot_id?: string | null;
+  filter_summary?: string | null;
+  definition_used?: string | null;
+  rows?: Array<Record<string, unknown>>;
 }
 
 export interface ChatMessage {
   id: string;
+  server_id?: number;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  status?: 'sending' | 'sent' | 'failed';
   tool_events?: ToolEvent[];
   cards?: CardData[];
   pending_hitl?: HITLRequest | null;
