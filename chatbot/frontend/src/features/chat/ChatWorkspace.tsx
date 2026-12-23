@@ -337,6 +337,7 @@ export default function ChatWorkspace() {
   const urlNew = searchParams.get('new');
 
   const [threadId, setThreadId] = useState<string>(() => urlThread || makeId());
+  const [threadTitle, setThreadTitle] = useState<string | null>(null);
   const [isLocalNewThread, setIsLocalNewThread] = useState<boolean>(() => !urlThread);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeBulkJobs, setActiveBulkJobs] = useState<BulkJobStatus[]>([]);
@@ -458,6 +459,7 @@ export default function ChatWorkspace() {
       setConnectionStatus('idle');
       setIsLocalNewThread(false);
       setThreadId(urlThread);
+      setThreadTitle(null);
       setMessages([]);
       setActiveBulkJobs([]);
       threadVersionRef.current = null;
@@ -484,6 +486,7 @@ export default function ChatWorkspace() {
     setConnectionStatus('idle');
     setIsLocalNewThread(true);
     setThreadId(makeId());
+    setThreadTitle(null);
     setMessages([]);
     setActiveBulkJobs([]);
     threadVersionRef.current = null;
@@ -525,6 +528,9 @@ export default function ChatWorkspace() {
       if (typeof m.sequence === 'number' && m.sequence > maxSeq) maxSeq = m.sequence;
     }
     lastSequenceRef.current = maxSeq;
+    if (typeof historyQuery.data.thread_title === 'string' && historyQuery.data.thread_title) {
+      setThreadTitle(historyQuery.data.thread_title);
+    }
     if (typeof historyQuery.data.thread_version === 'number') {
       threadVersionRef.current = historyQuery.data.thread_version;
     }
@@ -825,6 +831,9 @@ export default function ChatWorkspace() {
               if (isLocalNewRef.current) {
                 isLocalNewRef.current = false;
                 setIsLocalNewThread(false);
+              }
+              if (typeof data.thread_title === 'string' && data.thread_title) {
+                setThreadTitle(data.thread_title);
               }
               setMessages((prev) =>
                 prev.map((msg) => {
@@ -1177,17 +1186,48 @@ export default function ChatWorkspace() {
               >
                 <Menu size={18} strokeWidth={1.75} />
               </button>
-              <span
-                className="truncate"
-                style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}
-                title={
-                  messages.find((m) => m.role === 'user')?.content?.slice(0, 80) ??
-                  'New conversation'
-                }
-              >
-                {messages.find((m) => m.role === 'user')?.content?.slice(0, 60) ??
-                  'New conversation'}
-              </span>
+              {(() => {
+                const GREETINGS = new Set([
+                  'hi',
+                  'hello',
+                  'hey',
+                  'hii',
+                  'hola',
+                  'namaste',
+                  'good morning',
+                  'good afternoon',
+                  'good evening',
+                  'yo',
+                  'sup',
+                  'thanks',
+                  'thank you',
+                  'ok',
+                  'okay',
+                ]);
+                const firstRealUserMsg = messages.find(
+                  (m) =>
+                    m.role === 'user' &&
+                    !GREETINGS.has(
+                      m.content
+                        .trim()
+                        .toLowerCase()
+                        .replace(/[!.?,]+$/g, ''),
+                    ),
+                );
+                const fullTitle =
+                  threadTitle ||
+                  firstRealUserMsg?.content?.trim().slice(0, 40) ||
+                  'New conversation';
+                return (
+                  <span
+                    className="truncate"
+                    style={{ fontSize: 'var(--text-sm)', fontWeight: 600, maxWidth: '340px' }}
+                    title={fullTitle}
+                  >
+                    {fullTitle.length > 40 ? `${fullTitle.slice(0, 39)}…` : fullTitle}
+                  </span>
+                );
+              })()}
               {!online || connectionStatus !== 'idle' ? (
                 <span
                   style={{

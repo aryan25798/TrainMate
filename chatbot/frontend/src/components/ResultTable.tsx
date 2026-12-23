@@ -1,8 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ExternalLink } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { fetchSnapshotRows } from '../lib/api';
+import { StatusBadge } from './StatusBadge';
 
 interface ResultTableProps {
   entity: 'trainer' | 'cohort';
@@ -18,6 +19,24 @@ function formatTotal(total: number): string {
   return total > 10_000 ? '10,000+' : total.toLocaleString();
 }
 
+function formatDate(raw: unknown): string {
+  if (!raw) return '—';
+  const s = String(raw).trim();
+  const d = new Date(s.length === 10 ? `${s}T00:00:00` : s);
+  if (Number.isNaN(d.getTime())) return s || '—';
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(d);
+}
+
+function dash(raw: unknown): string {
+  if (raw === null || raw === undefined) return '—';
+  const s = String(raw).trim();
+  return s || '—';
+}
+
 export function ResultTable({
   entity,
   totalCount,
@@ -25,22 +44,61 @@ export function ResultTable({
   nextCursor,
   snapshotId,
   filterSummary,
-  definitionUsed,
 }: ResultTableProps) {
   const [rows, setRows] = useState<Array<Record<string, unknown>>>(initialRows);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [offset, setOffset] = useState(initialRows.length);
   const [hasMore, setHasMore] = useState(Boolean(nextCursor) || initialRows.length < totalCount);
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const isVirtualized = rows.length > 30;
+  useEffect(() => {
+    setRows(initialRows);
+    setOffset(initialRows.length);
+    setHasMore(Boolean(nextCursor) || initialRows.length < totalCount);
+    setError(null);
+  }, [initialRows, nextCursor, totalCount]);
+
+  const isTrainer = entity === 'trainer';
+
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return rows;
+    return [...rows].sort((a, b) => {
+      const av = a[sortKey];
+      const bv = b[sortKey];
+      if (av === null || av === undefined) return 1;
+      if (bv === null || bv === undefined) return -1;
+      if (typeof av === 'number' && typeof bv === 'number') {
+        return sortDir === 'asc' ? av - bv : bv - av;
+      }
+      const cmp = String(av).localeCompare(String(bv), undefined, { numeric: true });
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+  }, [rows, sortKey, sortDir]);
+
+  const isVirtualized = sortedRows.length > 30;
   const virtualizer = useVirtualizer({
-    count: isVirtualized ? rows.length : 0,
+    count: isVirtualized ? sortedRows.length : 0,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 44,
     overscan: 6,
   });
+
+  const handleSort = (key: string) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const handleLoadMore = async () => {
     if (!snapshotId || loadingMore || !hasMore) return;
@@ -58,55 +116,197 @@ export function ResultTable({
     }
   };
 
-  const isTrainer = entity === 'trainer';
+  const rowId = (r: Record<string, unknown>, idx: number): string =>
+    String(isTrainer ? (r.trainer_id ?? idx) : (r.cohort_id ?? idx));
 
   const rowHref = (r: Record<string, unknown>): string => {
     const id = isTrainer ? r.trainer_id : r.cohort_id;
     return isTrainer ? `/trainers/${String(id)}` : `/cohorts/${String(id)}`;
   };
 
-  const renderDesktopRow = (r: Record<string, unknown>, idx: number) => (
-    <tr key={String(isTrainer ? r.trainer_id : r.cohort_id) + '-' + idx}>
-      <td className="num" style={{ fontWeight: 600 }}>
-        <Link to={rowHref(r)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-          <span>
-            {isTrainer
-              ? `#${String(r.trainer_id)}`
-              : String(r.cohort_code ?? `#${String(r.cohort_id)}`)}
-          </span>
-          <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
-        </Link>
-      </td>
-      <td>
-        <span
-          className="truncate"
-          style={{ display: 'inline-block', maxWidth: '180px' }}
-          title={String(isTrainer ? (r.name ?? '') : (r.required_skill ?? ''))}
+  const SortHeader = ({
+    label,
+    columnKey,
+    align = 'left',
+  }: {
+    label: string;
+    columnKey: string;
+    align?: 'left' | 'right';
+  }) => {
+    const active = sortKey === columnKey;
+    return (
+      <th style={{ textAlign: align, whiteSpace: 'nowrap' }}>
+        <button
+          type="button"
+          onClick={() => handleSort(columnKey)}
+          style={{
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            margin: 0,
+            font: 'inherit',
+            color: active ? 'var(--ink-primary)' : 'inherit',
+            fontWeight: 600,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+          }}
         >
-          {String(isTrainer ? (r.name ?? '—') : (r.required_skill ?? '—'))}
-        </span>
-      </td>
-      <td>
-        <span
-          className="truncate"
-          style={{ display: 'inline-block', maxWidth: '200px' }}
-          title={String(isTrainer ? (r.email ?? '') : (r.location ?? ''))}
-        >
-          {String(isTrainer ? (r.email ?? '—') : (r.location ?? '—'))}
-        </span>
-      </td>
-      <td className="num">
-        {isTrainer
-          ? `${String(r.current_workload ?? 0)}/${String(r.max_workload ?? 5)}`
-          : String(r.status ?? '—')}
-      </td>
-      <td className="num">
-        {isTrainer
-          ? `${String(r.available_from ?? '—')} → ${String(r.available_till ?? '—')}`
-          : String(r.assigned_trainer_name ?? 'Unassigned')}
-      </td>
-    </tr>
-  );
+          <span>{label}</span>
+          {active ? (
+            sortDir === 'asc' ? (
+              <ArrowUp size={11} strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <ArrowDown size={11} strokeWidth={2} aria-hidden="true" />
+            )
+          ) : null}
+        </button>
+      </th>
+    );
+  };
+
+  const filterChips = useMemo(() => {
+    if (!filterSummary) return [];
+    const cleaned = filterSummary.replace(/^(cohorts|trainers)\s+matching\s+/i, '');
+    return cleaned
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+  }, [filterSummary]);
+
+  const renderDesktopRow = (r: Record<string, unknown>, idx: number) => {
+    const id = rowId(r, idx);
+    const expanded = Boolean(expandedIds[id]);
+    const trainerCapStatus =
+      Number(r.current_workload ?? 0) >= Number(r.max_workload ?? 5) ? 'AT_CAPACITY' : 'AVAILABLE';
+
+    return (
+      <Fragment key={id}>
+        <tr>
+          <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-label={expanded ? 'Collapse row details' : 'Expand row details'}
+                onClick={() => toggleExpand(id)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: '2px',
+                  cursor: 'pointer',
+                  color: 'var(--ink-muted)',
+                  display: 'inline-flex',
+                }}
+              >
+                {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </button>
+              <Link to={rowHref(r)}>{isTrainer ? dash(r.name) : dash(r.cohort_code)}</Link>
+            </div>
+          </td>
+          {isTrainer ? (
+            <>
+              <td>
+                <span
+                  className="truncate"
+                  style={{ display: 'inline-block', maxWidth: '180px' }}
+                  title={String(r.email ?? '')}
+                >
+                  {dash(r.email)}
+                </span>
+              </td>
+              <td>
+                <span
+                  className="truncate"
+                  style={{ display: 'inline-block', maxWidth: '170px' }}
+                  title={String(r.skill_set ?? '')}
+                >
+                  {dash(r.skill_set)}
+                </span>
+              </td>
+              <td>
+                <StatusBadge status={trainerCapStatus} />
+              </td>
+              <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {`${Number(r.current_workload ?? 0)}/${Number(r.max_workload ?? 5)}`}
+              </td>
+              <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {formatDate(r.available_till)}
+              </td>
+            </>
+          ) : (
+            <>
+              <td>
+                <span
+                  className="truncate"
+                  style={{ display: 'inline-block', maxWidth: '160px' }}
+                  title={String(r.stream ?? '')}
+                >
+                  {dash(r.stream)}
+                </span>
+              </td>
+              <td>
+                <StatusBadge status={String(r.status ?? 'UNASSIGNED')} />
+              </td>
+              <td>{dash(r.coach_name)}</td>
+              <td>{dash(r.assigned_trainer_name)}</td>
+              <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {formatDate(r.start_date)}
+              </td>
+              <td className="num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {r.trainee_count !== null && r.trainee_count !== undefined
+                  ? Number(r.trainee_count).toLocaleString()
+                  : '—'}
+              </td>
+            </>
+          )}
+        </tr>
+        {expanded ? (
+          <tr>
+            <td
+              colSpan={isTrainer ? 6 : 7}
+              style={{
+                background: 'var(--bg-subtle)',
+                padding: '8px 14px',
+                fontSize: 'var(--text-xs)',
+                color: 'var(--ink-secondary)',
+              }}
+            >
+              {isTrainer ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+                  <span>
+                    <strong>Experience:</strong> {dash(r.experience_years)} yrs
+                  </span>
+                  <span>
+                    <strong>Available from:</strong> {formatDate(r.available_from)}
+                  </span>
+                  <span>
+                    <strong>Available until:</strong> {formatDate(r.available_till)}
+                  </span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+                  <span>
+                    <strong>Service line:</strong> {dash(r.service_line)}
+                  </span>
+                  <span>
+                    <strong>Required skill:</strong> {dash(r.required_skill)}
+                  </span>
+                  <span>
+                    <strong>Location:</strong> {dash(r.location)}
+                  </span>
+                  <span>
+                    <strong>End date:</strong> {formatDate(r.end_date)}
+                  </span>
+                </div>
+              )}
+            </td>
+          </tr>
+        ) : null}
+      </Fragment>
+    );
+  };
 
   return (
     <section
@@ -128,8 +328,9 @@ export function ResultTable({
             {formatTotal(totalCount)} {isTrainer ? 'trainer' : 'cohort'}
             {totalCount === 1 ? '' : 's'}
           </strong>
-          {filterSummary ? (
+          {filterChips.map((chip) => (
             <span
+              key={chip}
               style={{
                 fontSize: '11px',
                 padding: '2px 8px',
@@ -139,107 +340,122 @@ export function ResultTable({
                 color: 'var(--ink-secondary)',
               }}
             >
-              {filterSummary}
+              {chip}
             </span>
-          ) : null}
+          ))}
+        </div>
+        {rows.length > 0 ? (
           <span className="num" style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
             Showing {rows.length} of {formatTotal(totalCount)}
-          </span>
-        </div>
-        {definitionUsed ? (
-          <span style={{ fontSize: '11px', color: 'var(--ink-muted)' }} title={definitionUsed}>
-            {definitionUsed.split(':')[0]}
           </span>
         ) : null}
       </div>
 
-      {/* Desktop Sticky-Header Table */}
-      <div
-        ref={scrollRef}
-        className="result-table-desktop"
-        style={{ maxHeight: '420px', overflowY: 'auto', overflowX: 'auto' }}
-      >
-        <table className="data-table" style={{ fontSize: 'var(--text-xs)', width: '100%' }}>
-          <thead style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--bg-surface)' }}>
-            {isTrainer ? (
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Email</th>
-                <th>Workload</th>
-                <th>Availability</th>
-              </tr>
-            ) : (
-              <tr>
-                <th>Code</th>
-                <th>Skills</th>
-                <th>Location</th>
-                <th>Status</th>
-                <th>Trainer</th>
-              </tr>
-            )}
-          </thead>
-          <tbody>
-            {isVirtualized
-              ? virtualizer.getVirtualItems().map((vItem) => {
-                  const row = rows[vItem.index];
-                  return row ? renderDesktopRow(row, vItem.index) : null;
-                })
-              : rows.map((r, idx) => renderDesktopRow(r, idx))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Mobile Stacked Cards (<640px) */}
-      <div className="result-table-mobile">
-        {rows.map((r, idx) => (
-          <Link
-            key={String(isTrainer ? r.trainer_id : r.cohort_id) + '-m-' + idx}
-            to={rowHref(r)}
-            className="result-mobile-card"
+      {rows.length === 0 ? (
+        <div
+          style={{
+            padding: '16px 12px',
+            textAlign: 'center',
+            fontSize: 'var(--text-xs)',
+            color: 'var(--ink-secondary)',
+            background: 'var(--bg-subtle)',
+            borderRadius: 'var(--radius-md)',
+          }}
+        >
+          No {isTrainer ? 'trainers' : 'cohorts'} match{' '}
+          {filterSummary ? <strong>{filterSummary}</strong> : 'your filter'}.
+        </div>
+      ) : (
+        <>
+          {/* Desktop Sticky-Header Table */}
+          <div
+            ref={scrollRef}
+            className="result-table-desktop"
+            style={{ maxHeight: '420px', overflowY: 'auto', overflowX: 'auto' }}
           >
-            <div className="result-mobile-row">
-              <span className="result-mobile-label">{isTrainer ? 'ID' : 'Code'}</span>
-              <span className="num" style={{ fontWeight: 600 }}>
-                {isTrainer
-                  ? `#${String(r.trainer_id)}`
-                  : String(r.cohort_code ?? `#${String(r.cohort_id)}`)}
-              </span>
-            </div>
-            <div className="result-mobile-row">
-              <span className="result-mobile-label">{isTrainer ? 'Name' : 'Skills'}</span>
-              <span className="truncate">
-                {String(isTrainer ? (r.name ?? '—') : (r.required_skill ?? '—'))}
-              </span>
-            </div>
-            <div className="result-mobile-row">
-              <span className="result-mobile-label">{isTrainer ? 'Email' : 'Location'}</span>
-              <span
-                className="truncate"
-                title={String(isTrainer ? (r.email ?? '') : (r.location ?? ''))}
+            <table className="data-table" style={{ fontSize: 'var(--text-xs)', width: '100%' }}>
+              <thead
+                style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--bg-surface)' }}
               >
-                {String(isTrainer ? (r.email ?? '—') : (r.location ?? '—'))}
-              </span>
-            </div>
-            <div className="result-mobile-row">
-              <span className="result-mobile-label">{isTrainer ? 'Workload' : 'Status'}</span>
-              <span className="num">
-                {isTrainer
-                  ? `${String(r.current_workload ?? 0)}/${String(r.max_workload ?? 5)}`
-                  : String(r.status ?? '—')}
-              </span>
-            </div>
-            <div className="result-mobile-row">
-              <span className="result-mobile-label">{isTrainer ? 'Availability' : 'Trainer'}</span>
-              <span className="num truncate">
-                {isTrainer
-                  ? `${String(r.available_from ?? '—')} → ${String(r.available_till ?? '—')}`
-                  : String(r.assigned_trainer_name ?? 'Unassigned')}
-              </span>
-            </div>
-          </Link>
-        ))}
-      </div>
+                {isTrainer ? (
+                  <tr>
+                    <SortHeader label="Trainer" columnKey="name" />
+                    <SortHeader label="Email" columnKey="email" />
+                    <SortHeader label="Skills" columnKey="skill_set" />
+                    <SortHeader label="Status" columnKey="current_workload" />
+                    <SortHeader label="Workload" columnKey="current_workload" align="right" />
+                    <SortHeader label="Available until" columnKey="available_till" align="right" />
+                  </tr>
+                ) : (
+                  <tr>
+                    <SortHeader label="Cohort" columnKey="cohort_code" />
+                    <SortHeader label="Stream" columnKey="stream" />
+                    <SortHeader label="Status" columnKey="status" />
+                    <SortHeader label="Coach" columnKey="coach_name" />
+                    <SortHeader label="Trainer" columnKey="assigned_trainer_name" />
+                    <SortHeader label="Start date" columnKey="start_date" align="right" />
+                    <SortHeader label="Trainees" columnKey="trainee_count" align="right" />
+                  </tr>
+                )}
+              </thead>
+              <tbody>
+                {isVirtualized
+                  ? virtualizer.getVirtualItems().map((vItem) => {
+                      const row = sortedRows[vItem.index];
+                      return row ? renderDesktopRow(row, vItem.index) : null;
+                    })
+                  : sortedRows.map((r, idx) => renderDesktopRow(r, idx))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Stacked Cards (<640px) */}
+          <div className="result-table-mobile">
+            {sortedRows.map((r, idx) => (
+              <Link key={`${rowId(r, idx)}-m`} to={rowHref(r)} className="result-mobile-card">
+                <div className="result-mobile-row">
+                  <span className="result-mobile-label">{isTrainer ? 'Trainer' : 'Cohort'}</span>
+                  <span style={{ fontWeight: 600 }}>
+                    {isTrainer ? dash(r.name) : dash(r.cohort_code)}
+                  </span>
+                </div>
+                <div className="result-mobile-row">
+                  <span className="result-mobile-label">{isTrainer ? 'Email' : 'Stream'}</span>
+                  <span className="truncate">{isTrainer ? dash(r.email) : dash(r.stream)}</span>
+                </div>
+                <div className="result-mobile-row">
+                  <span className="result-mobile-label">Status</span>
+                  <StatusBadge
+                    status={
+                      isTrainer
+                        ? Number(r.current_workload ?? 0) >= Number(r.max_workload ?? 5)
+                          ? 'AT_CAPACITY'
+                          : 'AVAILABLE'
+                        : String(r.status ?? 'UNASSIGNED')
+                    }
+                  />
+                </div>
+                <div className="result-mobile-row">
+                  <span className="result-mobile-label">{isTrainer ? 'Workload' : 'Coach'}</span>
+                  <span className={isTrainer ? 'num' : 'truncate'}>
+                    {isTrainer
+                      ? `${Number(r.current_workload ?? 0)}/${Number(r.max_workload ?? 5)}`
+                      : dash(r.coach_name)}
+                  </span>
+                </div>
+                <div className="result-mobile-row">
+                  <span className="result-mobile-label">
+                    {isTrainer ? 'Available until' : 'Trainer'}
+                  </span>
+                  <span className={isTrainer ? 'num' : 'truncate'}>
+                    {isTrainer ? formatDate(r.available_till) : dash(r.assigned_trainer_name)}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </>
+      )}
 
       {error ? (
         <div role="alert" style={{ fontSize: 'var(--text-xs)', color: 'var(--status-danger-fg)' }}>

@@ -8,6 +8,16 @@ interface CohortCardProps {
   onInspect?: (cohort: CohortRecord) => void;
 }
 
+function formatDate(raw: string): string {
+  const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
+  if (Number.isNaN(d.getTime())) return raw || '—';
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(d);
+}
+
 export function CohortCard({ cohort, onInspect }: CohortCardProps) {
   return (
     <article className="card" aria-label={`Cohort ${cohort.cohort_code}`}>
@@ -53,7 +63,7 @@ export function CohortCard({ cohort, onInspect }: CohortCardProps) {
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
           <Calendar size={13} strokeWidth={1.75} aria-hidden="true" />
           <span className="num">
-            {cohort.start_date} to {cohort.end_date}
+            {formatDate(cohort.start_date)} – {formatDate(cohort.end_date)}
           </span>
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
@@ -79,14 +89,19 @@ export function CohortCard({ cohort, onInspect }: CohortCardProps) {
           fontSize: 'var(--text-xs)',
         }}
       >
-        <span>
-          Trainer: <strong>{cohort.assigned_trainer_name ?? 'Unassigned'}</strong>
-          {cohort.allocation_score != null ? (
-            <span className="num" style={{ color: 'var(--ink-secondary)' }}>
-              {' '}
-              ({cohort.allocation_score.toFixed(2)}/100)
-            </span>
-          ) : null}
+        <span style={{ display: 'flex', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
+          <span>
+            Coach: <strong>{cohort.coach_name ?? '—'}</strong>
+          </span>
+          <span>
+            Trainer: <strong>{cohort.assigned_trainer_name ?? '—'}</strong>
+            {cohort.allocation_score != null ? (
+              <span className="num" style={{ color: 'var(--ink-secondary)' }}>
+                {' '}
+                ({cohort.allocation_score.toFixed(2)}/100)
+              </span>
+            ) : null}
+          </span>
         </span>
 
         {onInspect ? (

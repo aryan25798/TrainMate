@@ -539,6 +539,7 @@ export async function fetchHistory(
   opts?: { beforeCursor?: string | null; limit?: number; signal?: AbortSignal },
 ): Promise<{
   thread_id: string;
+  thread_title?: string | null;
   thread_version?: number;
   messages: HistoryMessage[];
   next_cursor?: string | null;
@@ -550,6 +551,16 @@ export async function fetchHistory(
   if (opts?.limit) params.set('limit', String(opts.limit));
   if (opts?.beforeCursor) params.set('before_cursor', opts.beforeCursor);
   return apiFetch(`/api/agent/history?${params.toString()}`, { signal: opts?.signal });
+}
+
+export async function renameThread(
+  threadId: string,
+  title: string,
+): Promise<{ thread_id: string; title: string }> {
+  return apiFetch(`/api/agent/threads/${encodeURIComponent(threadId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ title: title.trim().slice(0, 40) }),
+  });
 }
 
 export async function fetchThreads(opts?: {

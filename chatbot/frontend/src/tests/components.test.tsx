@@ -142,8 +142,8 @@ describe('Structured UI Components', () => {
     expect(screen.queryByText(/Completed 2 operations/)).not.toBeInTheDocument();
   });
 
-  it('renders ResultTable with 10,000+ cap and trainer links', () => {
-    render(
+  it('renders ResultTable with full-word headers, em dash, StatusBadge, zero raw field names, and empty state', () => {
+    const { rerender } = render(
       <MemoryRouter>
         <ResultTable
           entity="trainer"
@@ -153,18 +153,59 @@ describe('Structured UI Components', () => {
               trainer_id: 1,
               name: 'Rahul Kumar',
               email: 'rahul@cognizant.com',
+              skill_set: 'Java, SQL',
               current_workload: 1,
               max_workload: 5,
               available_from: '2026-08-01',
               available_till: '2026-12-31',
             },
           ]}
-          filterSummary="All active trainers"
+          filterSummary="active trainers"
+          definitionUsed="active_trainers: deleted_at IS NULL"
         />
       </MemoryRouter>,
     );
     expect(screen.getByText(/10,000\+ trainers/)).toBeInTheDocument();
     expect(screen.getAllByText('Rahul Kumar').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('active_trainers')).not.toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <ResultTable
+          entity="cohort"
+          totalCount={1}
+          initialRows={[
+            {
+              cohort_id: 7,
+              cohort_code: 'Cohort1',
+              stream: 'Software Development',
+              status: 'UNASSIGNED',
+              coach_name: 'Amit Sharma',
+              assigned_trainer_name: null,
+              start_date: '2023-10-01',
+              trainee_count: 20,
+            },
+          ]}
+          filterSummary="active cohorts"
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: 'Cohort' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Coach' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Trainer' })).toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
+
+    rerender(
+      <MemoryRouter>
+        <ResultTable
+          entity="cohort"
+          totalCount={0}
+          initialRows={[]}
+          filterSummary="cohorts matching Denver, UNASSIGNED"
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/No cohorts match/)).toBeInTheDocument();
   });
 
   it('renders ConfirmationCard FAILED state with Retry, reason_code, and linked-user checkbox', async () => {

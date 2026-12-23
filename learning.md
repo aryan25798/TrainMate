@@ -487,7 +487,7 @@ When two people edit the same cohort at once, PostgreSQL row locks (`FOR UPDATE`
 
 `create_app()` attaches middleware (`RequestContextMiddleware`, `SecurityHeadersMiddleware`, `BodyLimitAndSpoofGuardMiddleware`, `CORSMiddleware`), mounts routers under `/api` (plus `/health`, `/ready`, `/metrics`), and initializes lifespan resources (`DatabaseManager`, `LLMRouter`, `ToolExecutor`, `MCPToolClient`, `AgentOrchestrator`, `EmailSyncService`, `ChatRunManager`).
 
-See [Appendix B.3](#b3-fastapi-endpoints-107-routes) for every API endpoint. (The route count is **87** because `/api/...` routes are mounted under both `/api` and `/api/v1` for compatibility.)
+See [Appendix B.3](#b3-fastapi-endpoints-109-routes) for every API endpoint. (The route count is **87** because `/api/...` routes are mounted under both `/api` and `/api/v1` for compatibility.)
 
 ### Auth & Token Flow (`chatbot/backend/app/api/routers/auth.py`)
 
@@ -1000,7 +1000,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `update_trainers` | updates | write | ADMIN | yes | trainer_capacity |
 | `update_user` | active, confirm_email_change, email, name, role, user_id | write | ADMIN | conditional/no | mailbox_reporting |
 
-### B.3 FastAPI Endpoints (107 routes)
+### B.3 FastAPI Endpoints (109 routes)
 
 | Method | Path | Module | Function |
 | --- | --- | --- | --- |
@@ -1015,6 +1015,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `GET` | `/api/agent/snapshots/{snapshot_id}/rows` | `app.api.routers.agent` | `get_snapshot_rows` |
 | `GET` | `/api/agent/suggestions` | `app.api.routers.agent` | `get_suggestions` |
 | `GET` | `/api/agent/threads` | `app.api.routers.agent` | `list_threads` |
+| `PATCH` | `/api/agent/threads/{thread_id}` | `app.api.routers.agent` | `rename_thread` |
 | `GET` | `/api/agent/threads/{thread_id}/state` | `app.api.routers.agent` | `get_thread_state` |
 | `GET` | `/api/audit` | `app.api.routers.admin` | `list_audit_rest` |
 | `POST` | `/api/auth/login` | `app.api.routers.auth` | `login` |
@@ -1067,6 +1068,7 @@ Generated from repository code by `scripts/gen_learning_facts.py`. Scope charter
 | `GET` | `/api/v1/agent/snapshots/{snapshot_id}/rows` | `app.api.routers.agent` | `get_snapshot_rows` |
 | `GET` | `/api/v1/agent/suggestions` | `app.api.routers.agent` | `get_suggestions` |
 | `GET` | `/api/v1/agent/threads` | `app.api.routers.agent` | `list_threads` |
+| `PATCH` | `/api/v1/agent/threads/{thread_id}` | `app.api.routers.agent` | `rename_thread` |
 | `GET` | `/api/v1/agent/threads/{thread_id}/state` | `app.api.routers.agent` | `get_thread_state` |
 | `GET` | `/api/v1/audit` | `app.api.routers.admin` | `list_audit_rest` |
 | `POST` | `/api/v1/auth/login` | `app.api.routers.auth` | `login` |

@@ -55,24 +55,20 @@ async def tool_search_trainers(
     items = [serialize_row(r) for r in rows]
     next_cursor = str(items[-1]["trainer_id"]) if items and (args.offset + len(items)) < total_count else None
     dq = await snapshot_repo.compute_trainer_data_quality(conn) if caller.role == Role.ADMIN else {}
-    cards = (
-        [
-            {
-                "type": "result_table",
-                "entity": "trainer",
-                "total_count": total_count,
-                "returned_count": len(items),
-                "next_cursor": next_cursor,
-                "filter_summary": args.query
-                or args.skill
-                or ("Available only" if args.only_available else "All active trainers"),
-                "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
-                "rows": items[:25],
-            }
-        ]
-        if items
-        else []
-    )
+    filter_parts = [p for p in (args.query, args.skill, "available only" if args.only_available else None) if p]
+    filter_summary = f"trainers matching {', '.join(filter_parts)}" if filter_parts else "active trainers"
+    cards = [
+        {
+            "type": "result_table",
+            "entity": "trainer",
+            "total_count": total_count,
+            "returned_count": len(items),
+            "next_cursor": next_cursor,
+            "filter_summary": filter_summary,
+            "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+            "rows": items[:25],
+        }
+    ]
     return ToolExecutionResult(
         ok=True,
         tool_name="search_trainers",
@@ -282,6 +278,8 @@ async def tool_list_trainers(
     items = [serialize_row(r) for r in rows]
     next_cursor = str(items[-1]["trainer_id"]) if items and (args.offset + len(items)) < total_count else None
     dq = await snapshot_repo.compute_trainer_data_quality(conn) if caller.role == Role.ADMIN else {}
+    filter_parts = [p for p in (args.query, args.skill, "available only" if args.only_available else None) if p]
+    filter_summary = f"trainers matching {', '.join(filter_parts)}" if filter_parts else "active trainers"
     return ToolExecutionResult(
         ok=True,
         tool_name="list_trainers",
@@ -294,24 +292,18 @@ async def tool_list_trainers(
             "data_quality": dq,
             "trainers": items,
         },
-        cards=(
-            [
-                {
-                    "type": "result_table",
-                    "entity": "trainer",
-                    "total_count": total_count,
-                    "returned_count": len(items),
-                    "next_cursor": next_cursor,
-                    "filter_summary": args.query
-                    or args.skill
-                    or ("Available only" if args.only_available else "All active trainers"),
-                    "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
-                    "rows": items[:25],
-                }
-            ]
-            if items
-            else []
-        ),
+        cards=[
+            {
+                "type": "result_table",
+                "entity": "trainer",
+                "total_count": total_count,
+                "returned_count": len(items),
+                "next_cursor": next_cursor,
+                "filter_summary": filter_summary,
+                "definition_used": "active_trainers: deleted_at IS NULL, ordered by trainer_id ASC",
+                "rows": items[:25],
+            }
+        ],
     )
 
 

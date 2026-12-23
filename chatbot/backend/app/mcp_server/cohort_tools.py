@@ -64,22 +64,20 @@ async def tool_search_cohorts(
     items = [serialize_row(r) for r in rows]
     next_cursor = str(items[-1]["cohort_id"]) if items and (args.offset + len(items)) < total_count else None
     soft_del_refs = sum(1 for r in items if r.get("assigned_trainer_deleted"))
-    cards = (
-        [
-            {
-                "type": "result_table",
-                "entity": "cohort",
-                "total_count": total_count,
-                "returned_count": len(items),
-                "next_cursor": next_cursor,
-                "filter_summary": args.query or args.status or args.service_line or "All active cohorts",
-                "definition_used": "active_cohorts: deleted_at IS NULL, ordered by cohort_id ASC",
-                "rows": items[:25],
-            }
-        ]
-        if items
-        else []
-    )
+    filter_parts = [p for p in (args.query, args.status, args.service_line) if p]
+    filter_summary = f"cohorts matching {', '.join(filter_parts)}" if filter_parts else "active cohorts"
+    cards = [
+        {
+            "type": "result_table",
+            "entity": "cohort",
+            "total_count": total_count,
+            "returned_count": len(items),
+            "next_cursor": next_cursor,
+            "filter_summary": filter_summary,
+            "definition_used": "active_cohorts: deleted_at IS NULL, ordered by cohort_id ASC",
+            "rows": items[:25],
+        }
+    ]
     return ToolExecutionResult(
         ok=True,
         tool_name="search_cohorts",

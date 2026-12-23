@@ -62,6 +62,31 @@ _TYPED_CONFIRM_WORDS = frozenset(
 )
 
 
+_GREETING_ONLY = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "hii",
+        "hola",
+        "namaste",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "yo",
+        "sup",
+        "thanks",
+        "thank you",
+        "ok",
+        "okay",
+    }
+)
+
+
+def _is_greeting_message(text: str) -> bool:
+    return text.strip().lower().rstrip("!.?,") in _GREETING_ONLY
+
+
 def _is_typed_confirmation(text: str) -> bool:
     return text.strip().lower().rstrip(".!") in _TYPED_CONFIRM_WORDS
 
@@ -252,13 +277,29 @@ async def chat_stream(
         if existing_thread is not None and int(existing_thread["user_id"]) != caller.user_id:
             raise ApiError(403, "forbidden", "Thread does not belong to the signed-in user")
 
+        is_greeting = _is_greeting_message(payload.message)
+        existing_title = str(existing_thread.get("title") or "").strip() if existing_thread else ""
+        computed_title: str | None = None
+        if not is_greeting:
+            computed_title = payload.message.strip()[:40]
+
         await conversation_repo.ensure_thread(
             conn,
             thread_id=thread_id,
             user_id=caller.user_id,
             active_role=caller.role.value,
-            title=payload.message.strip()[:80],
+            title=computed_title,
         )
+        # Section 10.5: Replace empty or greeting-only title with first real request
+        resolved_thread_title = existing_title or computed_title
+        if not is_greeting and (not existing_title or _is_greeting_message(existing_title)):
+            await conversation_repo.update_thread_title(
+                conn,
+                thread_id=thread_id,
+                user_id=caller.user_id,
+                title=payload.message.strip()[:40],
+            )
+            resolved_thread_title = payload.message.strip()[:40]
         history_rows, _, _ = await conversation_repo.list_messages_paginated(
             conn, thread_id=thread_id, user_id=caller.user_id, limit=20
         )
@@ -478,11 +519,13 @@ async def chat_stream(
             pending_hitl = final_state.get("pending_hitl")
             specialist_outputs = list(final_state.get("specialist_outputs") or [])
             expects_card = bool(final_state.get("expects_confirmation_card", False))
+            cards = list(final_state.get("cards") or [])
             reply_text, contract_err = enforce_output_contract(
                 reply_text=reply_text,
                 pending_hitl=pending_hitl,
                 specialist_outputs=specialist_outputs,
                 expects_confirmation_card=expects_card,
+                cards=cards,
             )
             if contract_err:
                 run.emit(
@@ -510,10 +553,10 @@ async def chat_stream(
                 str(pending_hitl["hitl_id"]) if isinstance(pending_hitl, dict) and pending_hitl.get("hitl_id") else None
             )
             tool_events = list(final_state.get("tool_events") or [])
-            cards = list(final_state.get("cards") or [])
 
             done_data: dict[str, Any] = {
                 "thread_id": thread_id,
+                "thread_title": resolved_thread_title,
                 "user_message_id": user_message_id,
                 "content": reply_text,
                 "tool_events": tool_events,
@@ -931,6 +974,29 @@ async def list_threads(
     return {"threads": items, "items": items, "next_cursor": next_cursor, "has_more": has_more}
 
 
+class RenameThreadBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=40)
+
+
+@router.patch("/threads/{thread_id}")
+async def rename_thread(
+    thread_id: str,
+    body: RenameThreadBody,
+    caller: CallerContext = Depends(get_current_caller),  # noqa: B008
+    db: DatabaseManager = Depends(get_db_manager),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> dict[str, Any]:
+    assert db.app_pool is not None
+    cleaned = body.title.strip()[:40]
+    async with rls_transaction(db.app_pool, caller, set_chatbot_role=settings.db_set_chatbot_role) as conn:
+        thread = await conversation_repo.get_thread(conn, thread_id)
+        if thread is None or int(thread["user_id"]) != caller.user_id:
+            raise ApiError(404, "not_found", "Thread not found")
+        await conversation_repo.update_thread_title(conn, thread_id=thread_id, user_id=caller.user_id, title=cleaned)
+    return {"thread_id": thread_id, "title": cleaned}
+
+
 @router.get("/history")
 async def get_history(
     thread_id: str = Query(min_length=1, max_length=128),
@@ -973,6 +1039,7 @@ async def get_history(
         )
     return {
         "thread_id": thread_id,
+        "thread_title": thread.get("title") if thread else None,
         "thread_version": thread_version,
         "messages": items,
         "next_cursor": next_cursor,
