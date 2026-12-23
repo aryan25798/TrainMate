@@ -99,3 +99,31 @@ async def test_search_cohorts_emits_result_table_even_when_zero_rows(monkeypatch
     assert card["total_count"] == 0
     assert "Denver" in card["filter_summary"]
     assert "UNASSIGNED" in card["filter_summary"]
+
+
+def test_output_guard_strips_pipe_table_when_result_set_id_present() -> None:
+    cards = [
+        {
+            "type": "summary",
+            "entity": "trainer",
+            "result_set_id": "rs-abc123",
+            "total_count": 4,
+            "filter_summary": "active trainers",
+        }
+    ]
+    reply_with_table = (
+        "4 active trainers:\n"
+        "| ID | Name |\n"
+        "| --- | --- |\n"
+        "| 1 | Rahul |\n"
+    )
+    cleaned, err = enforce_output_contract(
+        reply_text=reply_with_table,
+        pending_hitl=None,
+        specialist_outputs=[],
+        cards=cards,
+    )
+    assert err is None
+    assert not has_markdown_pipe_table(cleaned)
+    assert len(cleaned.split()) <= 15
+    assert "4" in cleaned

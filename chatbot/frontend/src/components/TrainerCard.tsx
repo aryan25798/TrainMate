@@ -1,10 +1,27 @@
 import { Link } from 'react-router-dom';
-import { Briefcase, Calendar } from 'lucide-react';
 import type { TrainerRecord } from '../lib/types';
 import { StatusBadge } from './StatusBadge';
 
 interface TrainerCardProps {
   trainer: TrainerRecord;
+}
+
+function formatDate(raw?: string | null): string {
+  if (!raw) return '—';
+  const s = raw.trim();
+  const d = new Date(s.length === 10 ? `${s}T00:00:00` : s);
+  if (Number.isNaN(d.getTime())) return s || '—';
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  }).format(d);
+}
+
+function dash(raw?: string | null): string {
+  if (!raw) return '—';
+  const s = raw.trim();
+  return s || '—';
 }
 
 export function TrainerCard({ trainer }: TrainerCardProps) {
@@ -16,11 +33,11 @@ export function TrainerCard({ trainer }: TrainerCardProps) {
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
+          alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 'var(--space-2)',
           flexWrap: 'wrap',
-          marginBottom: 'var(--space-2)',
+          marginBottom: 'var(--space-3)',
         }}
       >
         <div style={{ minWidth: 0 }}>
@@ -35,34 +52,54 @@ export function TrainerCard({ trainer }: TrainerCardProps) {
             title={trainer.email}
             style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}
           >
-            {trainer.email}
+            {dash(trainer.email)}
           </div>
         </div>
         <StatusBadge status={status} />
       </div>
 
-      <div style={{ fontSize: 'var(--text-sm)', marginBottom: 'var(--space-2)' }}>
-        {trainer.skill_set}
-      </div>
-
-      <div
+      <dl
         style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: 'var(--space-4)',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 'var(--space-2) var(--space-4)',
+          margin: 0,
+          marginBottom: 'var(--space-3)',
           fontSize: 'var(--text-xs)',
-          color: 'var(--ink-secondary)',
         }}
       >
-        <span className="num" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-          <Briefcase size={13} strokeWidth={1.75} aria-hidden="true" />
-          Workload: {trainer.current_workload}/{trainer.max_workload} · {trainer.experience_years}{' '}
-          yrs
-        </span>
-        <span className="num" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-          <Calendar size={13} strokeWidth={1.75} aria-hidden="true" />
-          {trainer.available_from} to {trainer.available_till}
-        </span>
+        <div>
+          <dt style={{ color: 'var(--ink-secondary)', marginBottom: '2px' }}>Skills</dt>
+          <dd style={{ margin: 0, color: 'var(--ink-primary)' }}>{dash(trainer.skill_set)}</dd>
+        </div>
+        <div>
+          <dt style={{ color: 'var(--ink-secondary)', marginBottom: '2px' }}>Workload</dt>
+          <dd className="num" style={{ margin: 0, color: 'var(--ink-primary)' }}>
+            {trainer.current_workload}/{trainer.max_workload}
+          </dd>
+        </div>
+        <div>
+          <dt style={{ color: 'var(--ink-secondary)', marginBottom: '2px' }}>Experience</dt>
+          <dd className="num" style={{ margin: 0, color: 'var(--ink-primary)' }}>
+            {trainer.experience_years} yrs
+          </dd>
+        </div>
+        <div>
+          <dt style={{ color: 'var(--ink-secondary)', marginBottom: '2px' }}>Availability</dt>
+          <dd className="num" style={{ margin: 0, color: 'var(--ink-primary)' }}>
+            {formatDate(trainer.available_from)} to {formatDate(trainer.available_till)}
+          </dd>
+        </div>
+      </dl>
+
+      <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+        <Link
+          to={`/trainers/${trainer.trainer_id}`}
+          className="btn btn-secondary"
+          style={{ minHeight: '36px', fontSize: 'var(--text-xs)' }}
+        >
+          View details
+        </Link>
       </div>
     </article>
   );

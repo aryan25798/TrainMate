@@ -7,9 +7,11 @@ import {
   Copy,
   Menu,
   PanelRight,
+  Pencil,
   Plus,
   RotateCcw,
   Square,
+  X,
 } from 'lucide-react';
 import {
   memo,
@@ -41,6 +43,7 @@ import {
   fetchHistory,
   fetchSuggestions,
   fetchThreadState,
+  renameThread,
   streamChatTurn,
 } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
@@ -338,6 +341,9 @@ export default function ChatWorkspace() {
 
   const [threadId, setThreadId] = useState<string>(() => urlThread || makeId());
   const [threadTitle, setThreadTitle] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState<boolean>(false);
+  const [titleDraft, setTitleDraft] = useState<string>('');
+  const [savingTitle, setSavingTitle] = useState<boolean>(false);
   const [isLocalNewThread, setIsLocalNewThread] = useState<boolean>(() => !urlThread);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeBulkJobs, setActiveBulkJobs] = useState<BulkJobStatus[]>([]);
@@ -460,6 +466,7 @@ export default function ChatWorkspace() {
       setIsLocalNewThread(false);
       setThreadId(urlThread);
       setThreadTitle(null);
+      setEditingTitle(false);
       setMessages([]);
       setActiveBulkJobs([]);
       threadVersionRef.current = null;
@@ -487,6 +494,7 @@ export default function ChatWorkspace() {
     setIsLocalNewThread(true);
     setThreadId(makeId());
     setThreadTitle(null);
+    setEditingTitle(false);
     setMessages([]);
     setActiveBulkJobs([]);
     threadVersionRef.current = null;
@@ -1218,14 +1226,125 @@ export default function ChatWorkspace() {
                   threadTitle ||
                   firstRealUserMsg?.content?.trim().slice(0, 40) ||
                   'New conversation';
+
+                const commitTitle = async () => {
+                  const trimmed = titleDraft.trim().slice(0, 40);
+                  if (!trimmed || !threadId || isLocalNewThread) {
+                    setEditingTitle(false);
+                    return;
+                  }
+                  setSavingTitle(true);
+                  try {
+                    await renameThread(threadId, trimmed);
+                    setThreadTitle(trimmed);
+                    setEditingTitle(false);
+                    void queryClient.invalidateQueries({ queryKey: ['threads'] });
+                    void queryClient.invalidateQueries({ queryKey: ['history', threadId] });
+                  } finally {
+                    setSavingTitle(false);
+                  }
+                };
+
+                if (editingTitle && !isLocalNewThread && threadId) {
+                  return (
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        minWidth: 0,
+                        flex: 1,
+                        maxWidth: '380px',
+                      }}
+                    >
+                      <input
+                        type="text"
+                        value={titleDraft}
+                        maxLength={40}
+                        autoFocus
+                        disabled={savingTitle}
+                        aria-label="Conversation title"
+                        onChange={(e) => setTitleDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void commitTitle();
+                          } else if (e.key === 'Escape') {
+                            setEditingTitle(false);
+                          }
+                        }}
+                        className="input"
+                        style={{
+                          minHeight: '32px',
+                          height: '32px',
+                          padding: '0 8px',
+                          fontSize: 'var(--text-sm)',
+                          minWidth: 0,
+                          flex: 1,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ width: '32px', minHeight: '32px', padding: 0, flexShrink: 0 }}
+                        disabled={savingTitle || !titleDraft.trim()}
+                        onClick={() => void commitTitle()}
+                        aria-label="Save conversation title"
+                      >
+                        <Check size={14} strokeWidth={2} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ width: '32px', minHeight: '32px', padding: 0, flexShrink: 0 }}
+                        disabled={savingTitle}
+                        onClick={() => setEditingTitle(false)}
+                        aria-label="Cancel renaming conversation"
+                      >
+                        <X size={14} strokeWidth={2} />
+                      </button>
+                    </div>
+                  );
+                }
+
                 return (
-                  <span
-                    className="truncate"
-                    style={{ fontSize: 'var(--text-sm)', fontWeight: 600, maxWidth: '340px' }}
-                    title={fullTitle}
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      minWidth: 0,
+                    }}
                   >
-                    {fullTitle.length > 40 ? `${fullTitle.slice(0, 39)}…` : fullTitle}
-                  </span>
+                    <span
+                      className="truncate"
+                      style={{ fontSize: 'var(--text-sm)', fontWeight: 600, maxWidth: '340px' }}
+                      title={fullTitle}
+                    >
+                      {fullTitle.length > 40 ? `${fullTitle.slice(0, 39)}…` : fullTitle}
+                    </span>
+                    {!isLocalNewThread && threadId ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{
+                          width: '28px',
+                          minHeight: '28px',
+                          padding: 0,
+                          flexShrink: 0,
+                          color: 'var(--ink-secondary)',
+                        }}
+                        onClick={() => {
+                          setTitleDraft(fullTitle === 'New conversation' ? '' : fullTitle);
+                          setEditingTitle(true);
+                        }}
+                        aria-label="Rename conversation"
+                        title="Rename conversation"
+                      >
+                        <Pencil size={13} strokeWidth={1.75} />
+                      </button>
+                    ) : null}
+                  </div>
                 );
               })()}
               {!online || connectionStatus !== 'idle' ? (

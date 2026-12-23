@@ -82,7 +82,9 @@ def _find_result_table(cards: list[dict[str, Any]] | None) -> dict[str, Any] | N
     if not cards:
         return None
     for card in cards:
-        if isinstance(card, dict) and card.get("type") == "result_table":
+        if not isinstance(card, dict):
+            continue
+        if card.get("type") == "result_table" or card.get("result_set_id") or card.get("snapshot_id"):
             return card
     return None
 
